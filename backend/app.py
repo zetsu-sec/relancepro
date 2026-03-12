@@ -11,7 +11,7 @@ from typing import Optional
 import httpx
 from apscheduler.schedulers.background import BackgroundScheduler
 from dotenv import load_dotenv
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import FastAPI, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from twilio.rest import Client as TwilioClient
@@ -21,6 +21,8 @@ load_dotenv()
 # --- Config ---
 TWILIO_SID = os.getenv("TWILIO_ACCOUNT_SID", "")
 TWILIO_AUTH = os.getenv("TWILIO_AUTH_TOKEN", "")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+OPENAI_VISION_MODEL = os.getenv("OPENAI_VISION_MODEL", "gpt-4.1-mini")
 DB_PATH = Path(os.getenv("RELANCEPRO_DB_PATH", str(Path(__file__).parent / "relancepro.db")))
 DISABLE_SCHEDULER = os.getenv("RELANCEPRO_DISABLE_SCHEDULER", "0") == "1"
 APP_TITLE = "RelancePro"
@@ -383,16 +385,107 @@ async def ocr_image_tesseract_bytes(image_bytes: bytes) -> str:
         return ""
 
 
-async def fetch_media_and_ocr(media_url: str) -> str:
+async def extract_devis_info_openai(image_bytes: bytes, mime_type: str = 'image/jpeg') -> dict:
+    if not OPENAI_API_KEY:
+        return {"client_name": None, "client_phone": None, "amount": None, "description": None, "raw": "", "confidence": None}
+
+    import base64
+    data_url = f"data:{mime_type};base64," + base64.b64encode(image_bytes).decode("utf-8")
+    schema = {
+        "type": "object",
+        "properties": {
+            "client_name": {"type": ["string", "null"]},
+            "client_phone": {"type": ["string", "null"]},
+            "amount": {"type": ["number", "null"]},
+            "description": {"type": ["string", "null"]},
+            "raw": {"type": ["string", "null"]},
+            "confidence": {"type": ["number", "null"]}
+        },
+        "required": ["client_name", "client_phone", "amount", "description", "raw", "confidence"],
+        "additionalProperties": False,
+    }
+
+    payload = {
+        "model": OPENAI_VISION_MODEL,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "Tu extrais les informations utiles d'un devis photo/PDF pour un service de relance artisan. "
+                    "Réponds uniquement en JSON valide selon le schéma demandé. "
+                    "Si un champ est absent, mets null. Normalise le téléphone français si possible. "
+                    "description doit être un résumé très court du chantier/devis. raw doit contenir le texte utile lu."
+                ),
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Lis ce devis et extrais client_name, client_phone, amount, description, raw, confidence."},
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                ],
+            },
+        ],
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "devis_extraction",
+                "schema": schema,
+                "strict": True,
+            },
+        },
+        "temperature": 0,
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            response = await client.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {OPENAI_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
+            content = data["choices"][0]["message"]["content"]
+            import json
+            parsed = json.loads(content)
+            if parsed.get("client_phone"):
+                parsed["client_phone"] = normalize_phone(parsed["client_phone"])
+            return {
+                "client_name": parsed.get("client_name"),
+                "client_phone": parsed.get("client_phone"),
+                "amount": parsed.get("amount"),
+                "description": parsed.get("description"),
+                "raw": parsed.get("raw") or "",
+                "confidence": parsed.get("confidence"),
+            }
+    except Exception as exc:
+        log.warning("OpenAI vision extraction failed: %s", exc)
+        return {"client_name": None, "client_phone": None, "amount": None, "description": None, "raw": "", "confidence": None}
+
+
+async def fetch_media_and_extract(media_url: str) -> dict:
     try:
         auth = (TWILIO_SID, TWILIO_AUTH) if TWILIO_SID and TWILIO_AUTH else None
-        async with httpx.AsyncClient(timeout=30.0, auth=auth) as client:
+        async with httpx.AsyncClient(timeout=60.0, auth=auth, follow_redirects=True) as client:
             response = await client.get(media_url)
             response.raise_for_status()
-            return await ocr_image_tesseract_bytes(response.content)
+            content_type = response.headers.get('content-type', 'image/jpeg').split(';')[0].strip()
+            image_bytes = response.content
+
+        ai_result = await extract_devis_info_openai(image_bytes, content_type)
+        if any(ai_result.get(k) for k in ["client_name", "client_phone", "amount", "description"]):
+            return ai_result
+
+        raw_ocr = await ocr_image_tesseract_bytes(image_bytes)
+        fallback = extract_devis_info(raw_ocr)
+        fallback["confidence"] = None
+        return fallback
     except Exception as exc:
-        log.warning("Media OCR failed: %s", exc)
-        return ""
+        log.warning("Media extraction failed: %s", exc)
+        return {"client_name": None, "client_phone": None, "amount": None, "description": None, "raw": "", "confidence": None}
 
 
 def compose_intake_summary(intake: sqlite3.Row, sender_phone: str) -> str:
@@ -406,6 +499,10 @@ def compose_intake_summary(intake: sqlite3.Row, sender_phone: str) -> str:
         "Tu peux aussi corriger avec: NOM=..., TEL=..., MONTANT=..., DESC=...\n"
         "Ou répondre CANCEL pour annuler."
     )
+
+
+def empty_twiml_response() -> Response:
+    return Response(content='<?xml version="1.0" encoding="UTF-8"?><Response></Response>', media_type='text/xml')
 
 
 def record_message(conn: sqlite3.Connection, conversation_id: int, direction: str, channel: str, from_number: str, to_number: str,
@@ -637,8 +734,7 @@ def handle_inbound_sms_reply(from_number: str, to_number: str, body: str, messag
 
 
 async def process_whatsapp_intake(artisan: sqlite3.Row, sender: sqlite3.Row, media_url: str, caption: str) -> sqlite3.Row:
-    raw_ocr = await fetch_media_and_ocr(media_url) if media_url else ""
-    detected = extract_devis_info(raw_ocr)
+    detected = await fetch_media_and_extract(media_url) if media_url else {"client_name": None, "client_phone": None, "amount": None, "description": None, "raw": "", "confidence": None}
     hints = parse_hint_overrides(caption)
     merged = merge_detected_info(detected, hints)
 
@@ -656,7 +752,7 @@ async def process_whatsapp_intake(artisan: sqlite3.Row, sender: sqlite3.Row, med
             artisan["id"],
             sender["id"],
             media_url,
-            raw_ocr,
+            merged.get("raw", ""),
             merged.get("client_name"),
             merged.get("client_phone"),
             merged.get("amount"),
@@ -1297,13 +1393,13 @@ async def create_quote_form(
 @app.post("/webhooks/sms/inbound")
 async def inbound_sms_webhook(request: Request):
     form = await request.form()
-    result = handle_inbound_sms_reply(
+    handle_inbound_sms_reply(
         from_number=form.get("From", ""),
         to_number=form.get("To", ""),
         body=form.get("Body", ""),
         message_sid=form.get("MessageSid", ""),
     )
-    return JSONResponse(result)
+    return empty_twiml_response()
 
 
 @app.post("/webhooks/twilio/status")
@@ -1333,7 +1429,7 @@ async def whatsapp_inbound_webhook(request: Request):
     ).fetchone()
     if not sender:
         conn.close()
-        return JSONResponse({"status": "ignored", "reason": "unknown_sender_number"})
+        return empty_twiml_response()
 
     artisan = conn.execute(
         "SELECT * FROM artisans WHERE id = ?",
@@ -1341,12 +1437,12 @@ async def whatsapp_inbound_webhook(request: Request):
     ).fetchone()
     if not artisan:
         conn.close()
-        return JSONResponse({"status": "ignored", "reason": "artisan_not_found"})
+        return empty_twiml_response()
 
     known_from = normalize_phone(artisan["whatsapp_phone"] or artisan["phone"] or "")
     if known_from and from_number != known_from:
         conn.close()
-        return JSONResponse({"status": "ignored", "reason": "sender_does_not_match_artisan"})
+        return empty_twiml_response()
 
     pending = find_pending_intake(conn, artisan["id"], sender["id"])
     conn.close()
@@ -1355,11 +1451,7 @@ async def whatsapp_inbound_webhook(request: Request):
         intake = await process_whatsapp_intake(artisan, sender, media_url, body)
         summary = compose_intake_summary(intake, sender["phone_e164"])
         send_whatsapp(from_number, summary, sender["phone_e164"])
-        return JSONResponse({
-            "status": "pending_confirmation",
-            "intake_id": intake["id"],
-            "detected_client_phone": intake["client_phone"],
-        })
+        return empty_twiml_response()
 
     if pending:
         text = body.strip()
@@ -1375,11 +1467,11 @@ async def whatsapp_inbound_webhook(request: Request):
                     f"C'est validé. Devis #{created['quote_id']} créé et relances programmées depuis {sender['phone_e164']}.",
                     sender["phone_e164"],
                 )
-                return JSONResponse({"status": "quote_created", "quote_id": created["quote_id"]})
+                return empty_twiml_response()
             except HTTPException as exc:
                 conn.close()
                 send_whatsapp(from_number, str(exc.detail), sender["phone_e164"])
-                return JSONResponse({"status": "error", "detail": exc.detail}, status_code=400)
+                return empty_twiml_response()
 
         if upper in {"CANCEL", "ANNULER", "STOP"}:
             conn = get_db()
@@ -1387,20 +1479,20 @@ async def whatsapp_inbound_webhook(request: Request):
             conn.commit()
             conn.close()
             send_whatsapp(from_number, "Intake annulé. Envoie un nouveau devis quand tu veux.", sender["phone_e164"])
-            return JSONResponse({"status": "cancelled", "intake_id": pending["id"]})
+            return empty_twiml_response()
 
         conn = get_db()
         updated = apply_intake_corrections(conn, pending, text)
         conn.close()
         send_whatsapp(from_number, compose_intake_summary(updated, sender["phone_e164"]), sender["phone_e164"])
-        return JSONResponse({"status": "updated", "intake_id": updated["id"]})
+        return empty_twiml_response()
 
     send_whatsapp(
         from_number,
         "Envoie une photo ou un PDF du devis sur ce numéro. Après analyse, je te demanderai simplement de répondre OK pour lancer les relances.",
         sender["phone_e164"],
     )
-    return JSONResponse({"status": "ready"})
+    return empty_twiml_response()
 
 
 @app.get("/health")
