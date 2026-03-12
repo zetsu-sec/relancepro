@@ -80,6 +80,12 @@ def get_db() -> sqlite3.Connection:
     return conn
 
 
+def ensure_column(conn: sqlite3.Connection, table: str, column_name: str, column_def: str) -> None:
+    columns = {row['name'] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column_name not in columns:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column_def}")
+
+
 def init_db() -> None:
     conn = get_db()
     conn.executescript(
@@ -216,6 +222,17 @@ def init_db() -> None:
         CREATE INDEX IF NOT EXISTS idx_intake_status_sender ON intake_sessions(status, artisan_id, sender_number_id);
         """
     )
+
+    ensure_column(conn, 'artisans', 'business_name', 'business_name TEXT')
+    ensure_column(conn, 'artisans', 'whatsapp_phone', 'whatsapp_phone TEXT')
+    ensure_column(conn, 'sender_numbers', 'whatsapp_enabled', 'whatsapp_enabled INTEGER NOT NULL DEFAULT 1')
+    ensure_column(conn, 'sender_numbers', 'sms_enabled', 'sms_enabled INTEGER NOT NULL DEFAULT 1')
+    ensure_column(conn, 'messages', 'channel', "channel TEXT NOT NULL DEFAULT 'sms'")
+
+    artisan_columns = {row['name'] for row in conn.execute("PRAGMA table_info(artisans)").fetchall()}
+    if 'whatsapp' in artisan_columns:
+        conn.execute("UPDATE artisans SET whatsapp_phone = COALESCE(NULLIF(whatsapp_phone, ''), whatsapp) WHERE whatsapp_phone IS NULL OR whatsapp_phone = ''")
+
     conn.commit()
     conn.close()
     log.info("Database initialized at %s", DB_PATH)
