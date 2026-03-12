@@ -10,7 +10,17 @@ if tmp_db.exists():
 os.environ["RELANCEPRO_DB_PATH"] = str(tmp_db)
 
 from fastapi.testclient import TestClient
+import app as relancepro_app
 from app import app
+
+
+async def fake_fetch_media_and_ocr(media_url: str) -> str:
+    return "Client: Client Test\nTéléphone: 06 12 34 56 78\nTotal TTC 2400,00 €\nRemplacement chaudière"
+
+
+relancepro_app.fetch_media_and_ocr = fake_fetch_media_and_ocr
+relancepro_app.send_whatsapp = lambda to_number, body, from_number: (True, None, None)
+relancepro_app.send_sms = lambda to_number, body, from_number: (True, None, None)
 
 
 def main():
@@ -23,6 +33,7 @@ def main():
                 "name": "Alexandre",
                 "business_name": "Zetsu Plomberie",
                 "phone": "0611223344",
+                "whatsapp_phone": "0611223344",
                 "email": "alex@example.com",
                 "metier": "Plombier",
                 "plan": "solo",
@@ -37,17 +48,31 @@ def main():
         )
         assert sender.status_code == 200, sender.text
 
-        quote = client.post(
-            f"/api/artisans/{artisan_id}/quotes",
-            json={
-                "client_name": "Client Test",
-                "client_phone": "0612345678",
-                "amount": 2400,
-                "description": "Remplacement chaudière",
+        intake = client.post(
+            "/webhooks/whatsapp/inbound",
+            data={
+                "From": "whatsapp:+33611223344",
+                "To": "whatsapp:+19896234562",
+                "Body": "DESC=Remplacement chaudière",
+                "NumMedia": "1",
+                "MediaUrl0": "https://example.com/devis.jpg",
             },
         )
-        assert quote.status_code == 200, quote.text
-        quote_id = quote.json()["quote"]["id"]
+        assert intake.status_code == 200, intake.text
+        assert intake.json()["status"] == "pending_confirmation", intake.text
+
+        confirm = client.post(
+            "/webhooks/whatsapp/inbound",
+            data={
+                "From": "whatsapp:+33611223344",
+                "To": "whatsapp:+19896234562",
+                "Body": "OK",
+                "NumMedia": "0",
+            },
+        )
+        assert confirm.status_code == 200, confirm.text
+        assert confirm.json()["status"] == "quote_created", confirm.text
+        quote_id = confirm.json()["quote_id"]
 
         inbound = client.post(
             "/webhooks/sms/inbound",
@@ -70,6 +95,10 @@ def main():
         assert quotes.status_code == 200, quotes.text
         found = next(q for q in quotes.json()["quotes"] if q["id"] == quote_id)
         assert found["status"] == "converted", quotes.text
+
+        intakes = client.get(f"/api/artisans/{artisan_id}/intakes")
+        assert intakes.status_code == 200, intakes.text
+        assert intakes.json()["intakes"][0]["status"] == "confirmed", intakes.text
 
     print("SMOKE TEST OK")
 

@@ -3,11 +3,12 @@ import logging
 import os
 import re
 import sqlite3
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
-from urllib.parse import quote_plus
 
+import httpx
 from apscheduler.schedulers.background import BackgroundScheduler
 from dotenv import load_dotenv
 from fastapi import FastAPI, Form, HTTPException, Request
@@ -27,7 +28,7 @@ APP_TITLE = "RelancePro"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("relancepro")
 
-app = FastAPI(title=APP_TITLE, version="0.2.0")
+app = FastAPI(title=APP_TITLE, version="0.3.0")
 scheduler = BackgroundScheduler(timezone="UTC")
 
 
@@ -40,16 +41,14 @@ def dt_to_db(value: datetime) -> str:
     return value.astimezone(timezone.utc).replace(microsecond=0).isoformat()
 
 
-def db_to_dt(value: Optional[str]) -> Optional[datetime]:
-    if not value:
-        return None
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+def q(value: Optional[str]) -> str:
+    return html.escape(value or "")
 
 
 def normalize_phone(raw: str, default_country: str = "FR") -> str:
     if not raw:
         return ""
-    raw = raw.strip()
+    raw = raw.strip().replace("whatsapp:", "")
     if raw.startswith("+"):
         return "+" + re.sub(r"\D", "", raw)
 
@@ -73,10 +72,6 @@ def fmt_eur(amount: Optional[float]) -> str:
     return f"{amount:,.2f} €".replace(",", " ")
 
 
-def q(value: Optional[str]) -> str:
-    return html.escape(value or "")
-
-
 def get_db() -> sqlite3.Connection:
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -94,6 +89,7 @@ def init_db() -> None:
             name TEXT NOT NULL,
             business_name TEXT,
             phone TEXT,
+            whatsapp_phone TEXT,
             email TEXT,
             metier TEXT,
             plan TEXT DEFAULT 'solo',
@@ -105,6 +101,8 @@ def init_db() -> None:
             artisan_id INTEGER NOT NULL,
             phone_e164 TEXT NOT NULL UNIQUE,
             label TEXT,
+            whatsapp_enabled INTEGER NOT NULL DEFAULT 1,
+            sms_enabled INTEGER NOT NULL DEFAULT 1,
             is_active INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (artisan_id) REFERENCES artisans(id) ON DELETE CASCADE
@@ -157,6 +155,7 @@ def init_db() -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             conversation_id INTEGER NOT NULL,
             direction TEXT NOT NULL,
+            channel TEXT NOT NULL DEFAULT 'sms',
             from_number TEXT,
             to_number TEXT,
             body TEXT NOT NULL,
@@ -180,6 +179,24 @@ def init_db() -> None:
             FOREIGN KEY (quote_id) REFERENCES quotes(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS intake_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            artisan_id INTEGER NOT NULL,
+            sender_number_id INTEGER NOT NULL,
+            media_url TEXT,
+            raw_ocr TEXT,
+            client_name TEXT,
+            client_phone TEXT,
+            amount REAL,
+            description TEXT,
+            status TEXT NOT NULL DEFAULT 'pending_confirmation',
+            source_channel TEXT NOT NULL DEFAULT 'whatsapp',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            confirmed_at TEXT,
+            FOREIGN KEY (artisan_id) REFERENCES artisans(id) ON DELETE CASCADE,
+            FOREIGN KEY (sender_number_id) REFERENCES sender_numbers(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS leads (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT,
@@ -196,6 +213,7 @@ def init_db() -> None:
         CREATE INDEX IF NOT EXISTS idx_relances_status_schedule ON relances(status, scheduled_at);
         CREATE INDEX IF NOT EXISTS idx_messages_conversation_created ON messages(conversation_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_sender_numbers_artisan ON sender_numbers(artisan_id, is_active);
+        CREATE INDEX IF NOT EXISTS idx_intake_status_sender ON intake_sessions(status, artisan_id, sender_number_id);
         """
     )
     conn.commit()
@@ -225,6 +243,7 @@ class ArtisanCreate(BaseModel):
     name: str = Field(..., min_length=2)
     business_name: Optional[str] = ""
     phone: Optional[str] = ""
+    whatsapp_phone: Optional[str] = ""
     email: Optional[str] = ""
     metier: Optional[str] = ""
     plan: Optional[str] = "solo"
@@ -241,16 +260,145 @@ class QuoteCreate(BaseModel):
     amount: Optional[float] = None
     description: Optional[str] = ""
     sender_number_id: Optional[int] = None
+    source: Optional[str] = "manual"
 
 
-def record_message(conn: sqlite3.Connection, conversation_id: int, direction: str, from_number: str, to_number: str, body: str,
-                   twilio_sid: Optional[str] = None, delivery_status: Optional[str] = None) -> int:
+def extract_devis_info(text: str) -> dict:
+    result = {"client_name": None, "client_phone": None, "amount": None, "description": None, "raw": text}
+    if not text:
+        return result
+
+    phone_patterns = [
+        r'(?:0|\+33\s?)[1-9](?:[\s.-]?\d{2}){4}',
+        r'(?:06|07)[\s.-]?\d{2}[\s.-]?\d{2}[\s.-]?\d{2}[\s.-]?\d{2}',
+    ]
+    for pattern in phone_patterns:
+        match = re.search(pattern, text)
+        if match:
+            result["client_phone"] = normalize_phone(match.group())
+            break
+
+    amount_patterns = [
+        r'(?:total|ttc|montant|net\s+[àa]\s+payer)[^\d]*(\d[\d\s]*[.,]\d{2})\s*€?',
+        r'(\d[\d\s]*[.,]\d{2})\s*€\s*(?:ttc|total)',
+        r'(?:total|ttc)[^\d]*(\d+)\s*€',
+        r'(\d{1,3}(?:[\s.]\d{3})*(?:,\d{2}))\s*€',
+    ]
+    for pattern in amount_patterns:
+        match = re.search(pattern, text.lower())
+        if match:
+            amount_str = match.group(1).replace(' ', '').replace('.', '').replace(',', '.')
+            try:
+                result["amount"] = float(amount_str)
+            except ValueError:
+                pass
+            break
+
+    name_patterns = [
+        r'(?:client|destinataire|m\.|mme|mr|monsieur|madame)[:\s]+([A-ZÀ-Ü][a-zà-ü]+(?:\s+[A-ZÀ-Ü][a-zà-ü]+){0,3})',
+        r'(?:nom|à l.attention de)[:\s]+([A-ZÀ-Ü][a-zà-ü]+(?:\s+[A-ZÀ-Ü][a-zà-ü]+){0,3})',
+    ]
+    for pattern in name_patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            result["client_name"] = match.group(1).strip()
+            break
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if lines:
+        result["description"] = lines[0][:160]
+
+    return result
+
+
+def parse_hint_overrides(text: str) -> dict:
+    result = {"client_name": None, "client_phone": None, "amount": None, "description": None}
+    if not text:
+        return result
+
+    patterns = {
+        "client_name": r'(?:^|\b)(?:NOM|NAME)\s*=\s*([^\n]+)',
+        "client_phone": r'(?:^|\b)(?:TEL|PHONE)\s*=\s*([^\n]+)',
+        "amount": r'(?:^|\b)(?:MONTANT|AMOUNT)\s*=\s*([^\n]+)',
+        "description": r'(?:^|\b)(?:DESC|DESCRIPTION)\s*=\s*([^\n]+)',
+    }
+
+    for key, pattern in patterns.items():
+        match = re.search(pattern, text, re.IGNORECASE)
+        if not match:
+            continue
+        value = match.group(1).strip()
+        if key == "client_phone":
+            result[key] = normalize_phone(value)
+        elif key == "amount":
+            value = value.replace('€', '').replace(' ', '').replace(',', '.')
+            try:
+                result[key] = float(value)
+            except ValueError:
+                result[key] = None
+        else:
+            result[key] = value
+    return result
+
+
+def merge_detected_info(detected: dict, hints: dict) -> dict:
+    merged = dict(detected)
+    for key, value in hints.items():
+        if value not in (None, ""):
+            merged[key] = value
+    return merged
+
+
+async def ocr_image_tesseract_bytes(image_bytes: bytes) -> str:
+    try:
+        import pytesseract
+        from PIL import Image
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix='.jpg') as tmp:
+            tmp.write(image_bytes)
+            tmp_path = tmp.name
+        img = Image.open(tmp_path)
+        text = pytesseract.image_to_string(img, lang='fra')
+        Path(tmp_path).unlink(missing_ok=True)
+        return text
+    except Exception as exc:
+        log.warning("Tesseract OCR failed: %s", exc)
+        return ""
+
+
+async def fetch_media_and_ocr(media_url: str) -> str:
+    try:
+        auth = (TWILIO_SID, TWILIO_AUTH) if TWILIO_SID and TWILIO_AUTH else None
+        async with httpx.AsyncClient(timeout=30.0, auth=auth) as client:
+            response = await client.get(media_url)
+            response.raise_for_status()
+            return await ocr_image_tesseract_bytes(response.content)
+    except Exception as exc:
+        log.warning("Media OCR failed: %s", exc)
+        return ""
+
+
+def compose_intake_summary(intake: sqlite3.Row, sender_phone: str) -> str:
+    return (
+        "Devis reçu. J'ai détecté:\n"
+        f"- Client: {intake['client_name'] or 'non détecté'}\n"
+        f"- Téléphone: {intake['client_phone'] or 'non détecté'}\n"
+        f"- Montant: {fmt_eur(intake['amount'])}\n"
+        f"- Description: {intake['description'] or 'non détectée'}\n\n"
+        f"Réponds OK pour lancer les relances depuis {sender_phone}.\n"
+        "Tu peux aussi corriger avec: NOM=..., TEL=..., MONTANT=..., DESC=...\n"
+        "Ou répondre CANCEL pour annuler."
+    )
+
+
+def record_message(conn: sqlite3.Connection, conversation_id: int, direction: str, channel: str, from_number: str, to_number: str,
+                   body: str, twilio_sid: Optional[str] = None, delivery_status: Optional[str] = None) -> int:
     cursor = conn.execute(
         """
-        INSERT INTO messages (conversation_id, direction, from_number, to_number, body, twilio_sid, delivery_status)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO messages (conversation_id, direction, channel, from_number, to_number, body, twilio_sid, delivery_status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (conversation_id, direction, from_number, to_number, body, twilio_sid, delivery_status),
+        (conversation_id, direction, channel, from_number, to_number, body, twilio_sid, delivery_status),
     )
     return cursor.lastrowid
 
@@ -281,7 +429,7 @@ def upsert_client(conn: sqlite3.Connection, artisan_id: int, client_name: str, c
         (artisan_id, client_phone_e164),
     ).fetchone()
     if existing:
-        if client_name and client_name != existing["name"]:
+        if client_name and client_name != (existing["name"] or ""):
             conn.execute("UPDATE clients SET name = ? WHERE id = ?", (client_name, existing["id"]))
             conn.commit()
             existing = conn.execute("SELECT * FROM clients WHERE id = ?", (existing["id"],)).fetchone()
@@ -328,13 +476,27 @@ def send_sms(to_number: str, body: str, from_number: str) -> tuple[bool, Optiona
     if not TWILIO_SID or not TWILIO_AUTH:
         log.info("[DRY RUN] SMS from %s to %s: %s", from_number, to_number, body[:160])
         return True, None, None
-
     try:
         client = TwilioClient(TWILIO_SID, TWILIO_AUTH)
         message = client.messages.create(body=body, from_=from_number, to=to_number)
         return True, message.sid, getattr(message, "status", None)
     except Exception as exc:
         log.error("SMS send failed from %s to %s: %s", from_number, to_number, exc)
+        return False, None, str(exc)
+
+
+def send_whatsapp(to_number: str, body: str, from_number: str) -> tuple[bool, Optional[str], Optional[str]]:
+    from_wa = from_number if from_number.startswith("whatsapp:") else f"whatsapp:{from_number}"
+    to_wa = to_number if to_number.startswith("whatsapp:") else f"whatsapp:{to_number}"
+    if not TWILIO_SID or not TWILIO_AUTH:
+        log.info("[DRY RUN] WhatsApp from %s to %s: %s", from_wa, to_wa, body[:400])
+        return True, None, None
+    try:
+        client = TwilioClient(TWILIO_SID, TWILIO_AUTH)
+        message = client.messages.create(body=body, from_=from_wa, to=to_wa)
+        return True, message.sid, getattr(message, "status", None)
+    except Exception as exc:
+        log.error("WhatsApp send failed from %s to %s: %s", from_wa, to_wa, exc)
         return False, None, str(exc)
 
 
@@ -350,7 +512,7 @@ def create_quote(conn: sqlite3.Connection, artisan_id: int, payload: QuoteCreate
     cursor = conn.execute(
         """
         INSERT INTO quotes (artisan_id, client_id, sender_number_id, amount, description, status, source, activated_at)
-        VALUES (?, ?, ?, ?, ?, 'active', 'manual', ?)
+        VALUES (?, ?, ?, ?, ?, 'active', ?, ?)
         """,
         (
             artisan_id,
@@ -358,6 +520,7 @@ def create_quote(conn: sqlite3.Connection, artisan_id: int, payload: QuoteCreate
             sender["id"],
             payload.amount,
             (payload.description or "").strip(),
+            payload.source or "manual",
             activated_at,
         ),
     )
@@ -392,7 +555,7 @@ def classify_reply(body: str) -> str:
     return "neutral"
 
 
-def handle_inbound_reply(from_number: str, to_number: str, body: str, message_sid: Optional[str] = None) -> dict:
+def handle_inbound_sms_reply(from_number: str, to_number: str, body: str, message_sid: Optional[str] = None) -> dict:
     client_phone = normalize_phone(from_number)
     sender_phone = normalize_phone(to_number, default_country="")
 
@@ -420,7 +583,7 @@ def handle_inbound_reply(from_number: str, to_number: str, body: str, message_si
         log.warning("Inbound SMS unmatched: from=%s to=%s body=%s", client_phone, sender_phone, body[:120])
         return {"matched": False, "reason": "conversation_not_found"}
 
-    record_message(conn, conversation["id"], "inbound", client_phone, sender_phone, body, message_sid, "received")
+    record_message(conn, conversation["id"], "inbound", "sms", client_phone, sender_phone, body, message_sid, "received")
 
     reply_type = classify_reply(body)
     quote_status = "replied"
@@ -456,6 +619,86 @@ def handle_inbound_reply(from_number: str, to_number: str, body: str, message_si
     }
 
 
+async def process_whatsapp_intake(artisan: sqlite3.Row, sender: sqlite3.Row, media_url: str, caption: str) -> sqlite3.Row:
+    raw_ocr = await fetch_media_and_ocr(media_url) if media_url else ""
+    detected = extract_devis_info(raw_ocr)
+    hints = parse_hint_overrides(caption)
+    merged = merge_detected_info(detected, hints)
+
+    conn = get_db()
+    conn.execute(
+        "UPDATE intake_sessions SET status = 'cancelled' WHERE artisan_id = ? AND sender_number_id = ? AND status = 'pending_confirmation'",
+        (artisan["id"], sender["id"]),
+    )
+    cursor = conn.execute(
+        """
+        INSERT INTO intake_sessions (artisan_id, sender_number_id, media_url, raw_ocr, client_name, client_phone, amount, description, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_confirmation')
+        """,
+        (
+            artisan["id"],
+            sender["id"],
+            media_url,
+            raw_ocr,
+            merged.get("client_name"),
+            merged.get("client_phone"),
+            merged.get("amount"),
+            merged.get("description"),
+        ),
+    )
+    conn.commit()
+    intake = conn.execute("SELECT * FROM intake_sessions WHERE id = ?", (cursor.lastrowid,)).fetchone()
+    conn.close()
+    return intake
+
+
+def find_pending_intake(conn: sqlite3.Connection, artisan_id: int, sender_number_id: int) -> Optional[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT * FROM intake_sessions
+        WHERE artisan_id = ? AND sender_number_id = ? AND status = 'pending_confirmation'
+        ORDER BY id DESC LIMIT 1
+        """,
+        (artisan_id, sender_number_id),
+    ).fetchone()
+
+
+def apply_intake_corrections(conn: sqlite3.Connection, intake: sqlite3.Row, body: str) -> sqlite3.Row:
+    corrections = parse_hint_overrides(body)
+    client_name = corrections.get("client_name") or intake["client_name"]
+    client_phone = corrections.get("client_phone") or intake["client_phone"]
+    amount = corrections.get("amount") if corrections.get("amount") is not None else intake["amount"]
+    description = corrections.get("description") or intake["description"]
+
+    conn.execute(
+        "UPDATE intake_sessions SET client_name = ?, client_phone = ?, amount = ?, description = ? WHERE id = ?",
+        (client_name, client_phone, amount, description, intake["id"]),
+    )
+    conn.commit()
+    return conn.execute("SELECT * FROM intake_sessions WHERE id = ?", (intake["id"],)).fetchone()
+
+
+def confirm_intake_to_quote(conn: sqlite3.Connection, artisan: sqlite3.Row, sender: sqlite3.Row, intake: sqlite3.Row) -> dict:
+    if not intake["client_phone"]:
+        raise HTTPException(400, "Téléphone client manquant. Répondez TEL=... sur WhatsApp avant OK.")
+
+    payload = QuoteCreate(
+        client_name=intake["client_name"] or "Client",
+        client_phone=intake["client_phone"],
+        amount=intake["amount"],
+        description=intake["description"] or "Devis reçu via WhatsApp",
+        sender_number_id=sender["id"],
+        source="whatsapp",
+    )
+    created = create_quote(conn, artisan["id"], payload)
+    conn.execute(
+        "UPDATE intake_sessions SET status = 'confirmed', confirmed_at = ? WHERE id = ?",
+        (dt_to_db(utcnow()), intake["id"]),
+    )
+    conn.commit()
+    return created
+
+
 def process_pending_relances() -> None:
     conn = get_db()
     now = dt_to_db(utcnow())
@@ -471,6 +714,7 @@ def process_pending_relances() -> None:
         WHERE r.status = 'scheduled'
           AND c.status = 'active'
           AND q.status = 'active'
+          AND sn.sms_enabled = 1
           AND r.scheduled_at <= ?
         ORDER BY r.scheduled_at ASC
         """,
@@ -487,7 +731,7 @@ def process_pending_relances() -> None:
             (status, sent_at, error, row["id"]),
         )
         if ok:
-            record_message(conn, row["conversation_id"], "outbound", row["sender_phone"], row["client_phone"], row["message"], sid, status)
+            record_message(conn, row["conversation_id"], "outbound", "sms", row["sender_phone"], row["client_phone"], row["message"], sid, status)
             conn.execute(
                 "UPDATE conversations SET last_outbound_at = ? WHERE id = ?",
                 (now, row["conversation_id"]),
@@ -500,14 +744,15 @@ def process_pending_relances() -> None:
         log.info("Processed %s relance(s)", processed)
 
 
-# --- Read models / queries ---
+# --- Queries ---
 def fetch_artisans(conn: sqlite3.Connection):
     return conn.execute(
         """
         SELECT a.*,
                (SELECT COUNT(*) FROM sender_numbers sn WHERE sn.artisan_id = a.id AND sn.is_active = 1) AS sender_count,
                (SELECT COUNT(*) FROM quotes q WHERE q.artisan_id = a.id) AS quote_count,
-               (SELECT COUNT(*) FROM quotes q WHERE q.artisan_id = a.id AND q.status = 'converted') AS converted_count
+               (SELECT COUNT(*) FROM quotes q WHERE q.artisan_id = a.id AND q.status = 'converted') AS converted_count,
+               (SELECT COUNT(*) FROM intake_sessions i WHERE i.artisan_id = a.id AND i.status = 'pending_confirmation') AS pending_intakes
         FROM artisans a
         ORDER BY a.id DESC
         """
@@ -552,6 +797,18 @@ def fetch_artisan_dashboard(conn: sqlite3.Connection, artisan_id: int):
         (artisan_id,),
     ).fetchall()
 
+    intakes = conn.execute(
+        """
+        SELECT i.*, sn.phone_e164 AS sender_phone
+        FROM intake_sessions i
+        JOIN sender_numbers sn ON sn.id = i.sender_number_id
+        WHERE i.artisan_id = ?
+        ORDER BY i.id DESC
+        LIMIT 20
+        """,
+        (artisan_id,),
+    ).fetchall()
+
     stats = conn.execute(
         """
         SELECT
@@ -566,10 +823,10 @@ def fetch_artisan_dashboard(conn: sqlite3.Connection, artisan_id: int):
         (artisan_id,),
     ).fetchone()
 
-    return artisan, sender_numbers, quotes, replies, stats
+    return artisan, sender_numbers, quotes, replies, intakes, stats
 
 
-# --- UI rendering ---
+# --- UI ---
 def layout(title: str, body: str) -> HTMLResponse:
     content = f"""
     <!DOCTYPE html>
@@ -587,9 +844,6 @@ def layout(title: str, body: str) -> HTMLResponse:
                 --muted: #64748b;
                 --primary: #1d4ed8;
                 --primary-dark: #1e3a8a;
-                --success: #0f766e;
-                --warn: #b45309;
-                --danger: #b91c1c;
             }}
             * {{ box-sizing: border-box; }}
             body {{ margin: 0; font-family: Inter, Arial, sans-serif; background: var(--bg); color: var(--text); }}
@@ -610,12 +864,7 @@ def layout(title: str, body: str) -> HTMLResponse:
             th, td {{ text-align:left; padding: 12px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }}
             th {{ color: var(--muted); font-weight: 600; }}
             .stat {{ font-size: 1.8rem; font-weight: 800; margin-bottom: 6px; }}
-            .pill {{ display:inline-block; padding: 6px 10px; border-radius: 999px; font-size: 0.82rem; font-weight: 700; }}
-            .pill-active {{ background:#dbeafe; color:#1e40af; }}
-            .pill-converted {{ background:#dcfce7; color:#166534; }}
-            .pill-lost {{ background:#fee2e2; color:#991b1b; }}
-            .pill-replied {{ background:#ede9fe; color:#5b21b6; }}
-            .pill-closed {{ background:#e2e8f0; color:#334155; }}
+            .pill {{ display:inline-block; padding: 6px 10px; border-radius: 999px; font-size: 0.82rem; font-weight: 700; background:#e2e8f0; color:#334155; }}
             .btn {{ display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:0 16px; border-radius:12px; border:1px solid transparent; text-decoration:none; cursor:pointer; font-weight:600; }}
             .btn-primary {{ background: linear-gradient(135deg, var(--primary), var(--primary-dark)); color:#fff; }}
             .btn-secondary {{ background:#fff; border-color: var(--line); color: var(--text); }}
@@ -625,7 +874,6 @@ def layout(title: str, body: str) -> HTMLResponse:
             textarea {{ min-height: 110px; resize: vertical; }}
             .small {{ font-size: 0.9rem; color: var(--muted); }}
             .two {{ display:grid; gap:12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }}
-            .quote-box {{ border:1px solid var(--line); border-radius:16px; padding:16px; background:#fff; }}
             .code {{ font-family: Consolas, monospace; background:#eff6ff; padding: 2px 6px; border-radius: 8px; }}
             @media (max-width: 900px) {{ .grid-2, .grid-3, .two {{ grid-template-columns: 1fr; }} .wrap {{ width: min(100%, calc(100% - 20px)); }} }}
         </style>
@@ -640,36 +888,6 @@ def layout(title: str, body: str) -> HTMLResponse:
     return HTMLResponse(content)
 
 
-def status_pill(status: str) -> str:
-    status = (status or "").lower()
-    css = {
-        "active": "pill-active",
-        "converted": "pill-converted",
-        "lost": "pill-lost",
-        "replied": "pill-replied",
-        "closed": "pill-closed",
-        "cancelled": "pill-closed",
-    }.get(status, "pill-closed")
-    return f"<span class='pill {css}'>{q(status)}</span>"
-
-
-# --- Lifecycle ---
-@app.on_event("startup")
-async def startup_event():
-    init_db()
-    if not DISABLE_SCHEDULER and not scheduler.running:
-        scheduler.add_job(process_pending_relances, "interval", minutes=5, id="relancepro-scheduler", replace_existing=True)
-        scheduler.start()
-        log.info("Scheduler started")
-
-
-@app.on_event("shutdown")
-async def shutdown_event():
-    if scheduler.running:
-        scheduler.shutdown(wait=False)
-
-
-# --- Public / Admin UI ---
 @app.get("/", response_class=HTMLResponse)
 async def home():
     conn = get_db()
@@ -681,10 +899,10 @@ async def home():
         <article class='card'>
             <h3>{q(a['business_name'] or a['name'])}</h3>
             <p class='muted'>{q(a['name'])} · {q(a['metier'] or 'Métier non renseigné')}</p>
-            <p class='small'>{a['sender_count']} numéro(x) dédié(s) · {a['quote_count']} devis · {a['converted_count']} converti(s)</p>
+            <p class='small'>WhatsApp artisan: {q(a['whatsapp_phone'] or a['phone'] or 'non renseigné')}</p>
+            <p class='small'>{a['sender_count']} numéro(x) dédié(s) · {a['quote_count']} devis · {a['pending_intakes']} devis en attente de OK</p>
             <div class='actions' style='margin-top:14px;'>
-                <a class='btn btn-secondary' href='/app/artisans/{a['id']}'>Ouvrir le tableau de bord</a>
-                <a class='btn btn-secondary' href='/api/artisans/{a['id']}/quotes'>API devis</a>
+                <a class='btn btn-secondary' href='/app/artisans/{a['id']}'>Ouvrir la fiche</a>
             </div>
         </article>
         """
@@ -694,8 +912,8 @@ async def home():
     body = f"""
     <div class='topbar'>
         <div>
-            <div class='brand'>RelancePro — MVP opérable</div>
-            <div class='muted'>Web-first, numéro SMS dédié par artisan, routage des réponses via <span class='code'>(To + From)</span>.</div>
+            <div class='brand'>RelancePro — Admin interne</div>
+            <div class='muted'>Produit simplifié: l’artisan donne son numéro, envoie ses devis sur son WhatsApp dédié, puis répond OK.</div>
         </div>
         <div class='actions'>
             <a class='btn btn-secondary' href='/docs'>API docs</a>
@@ -713,24 +931,23 @@ async def home():
                 </div>
                 <div class='two'>
                     <input name='phone' placeholder='Téléphone artisan'>
-                    <input name='email' placeholder='Email' type='email'>
+                    <input name='whatsapp_phone' placeholder='Numéro WhatsApp artisan'>
                 </div>
                 <div class='two'>
+                    <input name='email' placeholder='Email' type='email'>
                     <input name='metier' placeholder='Métier'>
-                    <select name='plan'>
-                        <option value='solo'>Solo</option>
-                        <option value='pro'>Pro</option>
-                    </select>
                 </div>
                 <button class='btn btn-primary' type='submit'>Créer l’artisan</button>
             </form>
         </section>
 
         <section class='card'>
-            <h2>Comment ce MVP gère le cas critique</h2>
-            <p>Si deux artisans ont le même client, la réponse n’est pas attribuée via le seul numéro client.</p>
-            <p>Elle est attribuée via la paire <span class='code'>client_phone + sender_number</span>.</p>
-            <p class='small'>Exemple: le client répond au numéro dédié de l’artisan A → la conversation A est retrouvée. S’il répond au numéro dédié de l’artisan B, la conversation B est retrouvée.</p>
+            <h2>Flow terrain</h2>
+            <p>1. L’artisan est enregistré avec son numéro perso.</p>
+            <p>2. On lui assigne un numéro dédié Twilio activé en WhatsApp + SMS.</p>
+            <p>3. Il envoie une photo/PDF du devis à ce numéro WhatsApp.</p>
+            <p>4. RelancePro détecte les infos, lui renvoie un résumé, puis attend <span class='code'>OK</span>.</p>
+            <p>5. Après OK, les relances SMS partent depuis ce même numéro dédié.</p>
         </section>
     </div>
 
@@ -752,55 +969,37 @@ async def app_console():
 @app.get("/app/artisans/{artisan_id}", response_class=HTMLResponse)
 async def artisan_dashboard(artisan_id: int):
     conn = get_db()
-    artisan, sender_numbers, quotes, replies, stats = fetch_artisan_dashboard(conn, artisan_id)
+    artisan, sender_numbers, quotes, replies, intakes, stats = fetch_artisan_dashboard(conn, artisan_id)
     conn.close()
 
-    sender_options = "".join(
-        f"<option value='{sn['id']}'>{q(sn['phone_e164'])} {q('— ' + sn['label'] if sn['label'] else '')}</option>"
-        for sn in sender_numbers if sn['is_active']
-    )
+    sender_rows = "".join(
+        f"<tr><td>{q(sn['phone_e164'])}</td><td>{q(sn['label'] or '—')}</td><td>{'Oui' if sn['whatsapp_enabled'] else 'Non'}</td><td>{'Oui' if sn['sms_enabled'] else 'Non'}</td></tr>"
+        for sn in sender_numbers
+    ) or "<tr><td colspan='4' class='small'>Aucun numéro dédié.</td></tr>"
 
     quote_rows = "".join(
-        f"""
-        <tr>
-            <td>#{row['id']}</td>
-            <td>{q(row['client_name'])}<br><span class='small'>{q(row['client_phone'])}</span></td>
-            <td>{fmt_eur(row['amount'])}</td>
-            <td>{q(row['sender_phone'])}</td>
-            <td>{status_pill(row['status'])}</td>
-            <td>{q(row['description'] or '—')}</td>
-        </tr>
-        """
+        f"<tr><td>#{row['id']}</td><td>{q(row['client_name'])}<br><span class='small'>{q(row['client_phone'])}</span></td><td>{fmt_eur(row['amount'])}</td><td>{q(row['sender_phone'])}</td><td>{q(row['status'])}</td></tr>"
         for row in quotes
-    ) or "<tr><td colspan='6' class='small'>Aucun devis.</td></tr>"
+    ) or "<tr><td colspan='5' class='small'>Aucun devis.</td></tr>"
 
     reply_rows = "".join(
-        f"""
-        <tr>
-            <td>#{row['quote_id']}</td>
-            <td>{q(row['client_name'])}<br><span class='small'>{q(row['from_number'])}</span></td>
-            <td>{q(row['sender_phone'])}</td>
-            <td>{q(row['body'])}</td>
-            <td>{status_pill(row['quote_status'])}</td>
-        </tr>
-        """
+        f"<tr><td>#{row['quote_id']}</td><td>{q(row['client_name'])}</td><td>{q(row['sender_phone'])}</td><td>{q(row['body'])}</td><td>{q(row['quote_status'])}</td></tr>"
         for row in replies
-    ) or "<tr><td colspan='5' class='small'>Aucune réponse entrante.</td></tr>"
+    ) or "<tr><td colspan='5' class='small'>Aucune réponse SMS.</td></tr>"
 
-    sender_rows = "".join(
-        f"<tr><td>{q(sn['phone_e164'])}</td><td>{q(sn['label'] or '—')}</td><td>{status_pill('active' if sn['is_active'] else 'closed')}</td></tr>"
-        for sn in sender_numbers
-    ) or "<tr><td colspan='3' class='small'>Aucun numéro dédié.</td></tr>"
+    intake_rows = "".join(
+        f"<tr><td>#{row['id']}</td><td>{q(row['sender_phone'])}</td><td>{q(row['client_name'] or '—')}<br><span class='small'>{q(row['client_phone'] or '—')}</span></td><td>{fmt_eur(row['amount'])}</td><td>{q(row['status'])}</td></tr>"
+        for row in intakes
+    ) or "<tr><td colspan='5' class='small'>Aucun intake WhatsApp.</td></tr>"
 
     body = f"""
     <div class='topbar'>
         <div>
             <div class='brand'>{q(artisan['business_name'] or artisan['name'])}</div>
-            <div class='muted'>{q(artisan['name'])} · {q(artisan['metier'] or 'Métier non renseigné')} · {q(artisan['phone'] or 'Téléphone non renseigné')}</div>
+            <div class='muted'>Téléphone: {q(artisan['phone'] or '—')} · WhatsApp: {q(artisan['whatsapp_phone'] or '—')} · Métier: {q(artisan['metier'] or '—')}</div>
         </div>
         <div class='actions'>
             <a class='btn btn-secondary' href='/app'>Retour</a>
-            <a class='btn btn-secondary' href='/api/artisans/{artisan_id}/quotes'>API devis</a>
             <a class='btn btn-primary' href='/docs'>API docs</a>
         </div>
     </div>
@@ -813,71 +1012,93 @@ async def artisan_dashboard(artisan_id: int):
 
     <div class='grid grid-2' style='margin-top:24px;'>
         <section class='card'>
-            <h2>Numéro dédié</h2>
+            <h2>Assigner un numéro dédié</h2>
             <form method='post' action='/app/artisans/{artisan_id}/sender-numbers'>
                 <div class='two'>
-                    <input name='phone' placeholder='+33612345678 ou +19896234562' required>
-                    <input name='label' placeholder='Label interne (ex: principal)'>
+                    <input name='phone' placeholder='+19896234562' required>
+                    <input name='label' placeholder='principal / lyon / test'>
                 </div>
-                <button class='btn btn-primary' type='submit'>Assigner le numéro</button>
+                <button class='btn btn-primary' type='submit'>Assigner</button>
             </form>
             <table style='margin-top:18px;'>
-                <thead><tr><th>Numéro</th><th>Label</th><th>Statut</th></tr></thead>
+                <thead><tr><th>Numéro</th><th>Label</th><th>WhatsApp</th><th>SMS</th></tr></thead>
                 <tbody>{sender_rows}</tbody>
             </table>
         </section>
 
         <section class='card'>
-            <h2>Créer un devis</h2>
+            <h2>Créer un devis manuellement</h2>
             <form method='post' action='/app/artisans/{artisan_id}/quotes'>
                 <div class='two'>
-                    <input name='client_name' placeholder='Nom du client' required>
+                    <input name='client_name' placeholder='Nom client' required>
                     <input name='client_phone' placeholder='Téléphone client' required>
                 </div>
                 <div class='two'>
-                    <input name='amount' type='number' step='0.01' placeholder='Montant du devis'>
-                    <select name='sender_number_id' {'required' if sender_numbers else ''}>
-                        <option value=''>Choisir le numéro dédié</option>
-                        {sender_options}
-                    </select>
+                    <input name='amount' type='number' step='0.01' placeholder='Montant'>
+                    <input name='sender_number_id' type='number' placeholder='ID numéro dédié'>
                 </div>
-                <textarea name='description' placeholder='Description du chantier / devis'></textarea>
-                <button class='btn btn-primary' type='submit'>Créer le devis et programmer les relances</button>
+                <textarea name='description' placeholder='Description'></textarea>
+                <button class='btn btn-secondary' type='submit'>Créer en manuel</button>
             </form>
-            <p class='small' style='margin-top:12px;'>Sans numéro dédié assigné, impossible de garantir le bon routage des réponses.</p>
+            <p class='small'>En prod, l’artisan ne passe pas ici. Ce bloc sert juste de backoffice / secours.</p>
         </section>
     </div>
 
     <div class='grid grid-2' style='margin-top:24px;'>
         <section class='card'>
-            <h2>Devis récents</h2>
+            <h2>Intakes WhatsApp</h2>
             <table>
-                <thead><tr><th>ID</th><th>Client</th><th>Montant</th><th>Numéro expéditeur</th><th>Statut</th><th>Description</th></tr></thead>
-                <tbody>{quote_rows}</tbody>
+                <thead><tr><th>ID</th><th>Numéro dédié</th><th>Client détecté</th><th>Montant</th><th>Statut</th></tr></thead>
+                <tbody>{intake_rows}</tbody>
             </table>
         </section>
         <section class='card'>
-            <h2>Réponses entrantes</h2>
+            <h2>Réponses SMS</h2>
             <table>
-                <thead><tr><th>Devis</th><th>Client</th><th>Reçu sur</th><th>Message</th><th>Statut</th></tr></thead>
+                <thead><tr><th>Devis</th><th>Client</th><th>Numéro reçu</th><th>Message</th><th>Statut</th></tr></thead>
                 <tbody>{reply_rows}</tbody>
             </table>
         </section>
+    </div>
+
+    <div class='card' style='margin-top:24px;'>
+        <h2>Devis</h2>
+        <table>
+            <thead><tr><th>ID</th><th>Client</th><th>Montant</th><th>Numéro expéditeur</th><th>Statut</th></tr></thead>
+            <tbody>{quote_rows}</tbody>
+        </table>
     </div>
     """
     return layout(f"RelancePro — Artisan #{artisan_id}", body)
 
 
-# --- API ---
+# --- Lifecycle ---
+@app.on_event("startup")
+async def startup_event():
+    init_db()
+    if not DISABLE_SCHEDULER and not scheduler.running:
+        scheduler.add_job(process_pending_relances, "interval", minutes=5, id="relancepro-scheduler", replace_existing=True)
+        scheduler.start()
+        log.info("Scheduler started")
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    if scheduler.running:
+        scheduler.shutdown(wait=False)
+
+
+# --- APIs ---
 @app.post("/api/artisans")
 async def create_artisan_api(payload: ArtisanCreate):
     conn = get_db()
     cursor = conn.execute(
-        "INSERT INTO artisans (name, business_name, phone, email, metier, plan) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO artisans (name, business_name, phone, whatsapp_phone, email, metier, plan) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (
             payload.name.strip(),
             (payload.business_name or "").strip(),
             normalize_phone(payload.phone) if payload.phone else "",
+            normalize_phone(payload.whatsapp_phone) if payload.whatsapp_phone else (normalize_phone(payload.phone) if payload.phone else ""),
             (payload.email or "").strip(),
             (payload.metier or "").strip(),
             payload.plan or "solo",
@@ -962,6 +1183,17 @@ async def list_replies_api(artisan_id: int):
     return JSONResponse({"replies": [dict(row) for row in rows]})
 
 
+@app.get("/api/artisans/{artisan_id}/intakes")
+async def list_intakes_api(artisan_id: int):
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM intake_sessions WHERE artisan_id = ? ORDER BY id DESC",
+        (artisan_id,),
+    ).fetchall()
+    conn.close()
+    return JSONResponse({"intakes": [dict(row) for row in rows]})
+
+
 @app.post("/api/leads")
 async def create_lead_api(request: Request):
     data = await request.json()
@@ -983,20 +1215,33 @@ async def create_lead_api(request: Request):
     return JSONResponse({"status": "ok"})
 
 
-# --- Form endpoints for internal console ---
+@app.post("/api/process-relances")
+async def process_relances_now():
+    process_pending_relances()
+    return JSONResponse({"status": "ok"})
+
+
+# --- Form endpoints for admin UI ---
 @app.post("/app/artisans")
 async def create_artisan_form(
     name: str = Form(...),
     business_name: str = Form(""),
     phone: str = Form(""),
+    whatsapp_phone: str = Form(""),
     email: str = Form(""),
     metier: str = Form(""),
     plan: str = Form("solo"),
 ):
-    payload = ArtisanCreate(name=name, business_name=business_name, phone=phone, email=email, metier=metier, plan=plan)
-    resp = await create_artisan_api(payload)
-    artisan_id = resp.body.decode()
-    # simple re-read to find latest artisan id
+    payload = ArtisanCreate(
+        name=name,
+        business_name=business_name,
+        phone=phone,
+        whatsapp_phone=whatsapp_phone,
+        email=email,
+        metier=metier,
+        plan=plan,
+    )
+    await create_artisan_api(payload)
     conn = get_db()
     latest = conn.execute("SELECT id FROM artisans ORDER BY id DESC LIMIT 1").fetchone()
     conn.close()
@@ -1025,6 +1270,7 @@ async def create_quote_form(
         amount=amount,
         description=description,
         sender_number_id=sender_number_id,
+        source="manual",
     )
     await create_quote_api(artisan_id, payload)
     return RedirectResponse(url=f"/app/artisans/{artisan_id}", status_code=303)
@@ -1034,7 +1280,7 @@ async def create_quote_form(
 @app.post("/webhooks/sms/inbound")
 async def inbound_sms_webhook(request: Request):
     form = await request.form()
-    result = handle_inbound_reply(
+    result = handle_inbound_sms_reply(
         from_number=form.get("From", ""),
         to_number=form.get("To", ""),
         body=form.get("Body", ""),
@@ -1055,11 +1301,89 @@ async def twilio_status_webhook(request: Request):
     return JSONResponse({"status": "ok"})
 
 
-# --- Utilities ---
-@app.post("/api/process-relances")
-async def process_relances_now():
-    process_pending_relances()
-    return JSONResponse({"status": "ok"})
+@app.post("/webhooks/whatsapp/inbound")
+async def whatsapp_inbound_webhook(request: Request):
+    form = await request.form()
+    from_number = normalize_phone(form.get("From", ""))
+    to_number = normalize_phone(form.get("To", ""), default_country="")
+    body = (form.get("Body", "") or "").strip()
+    media_url = form.get("MediaUrl0", "") if int(form.get("NumMedia", 0) or 0) > 0 else ""
+
+    conn = get_db()
+    sender = conn.execute(
+        "SELECT * FROM sender_numbers WHERE phone_e164 = ? AND whatsapp_enabled = 1 AND is_active = 1",
+        (to_number,),
+    ).fetchone()
+    if not sender:
+        conn.close()
+        return JSONResponse({"status": "ignored", "reason": "unknown_sender_number"})
+
+    artisan = conn.execute(
+        "SELECT * FROM artisans WHERE id = ?",
+        (sender["artisan_id"],),
+    ).fetchone()
+    if not artisan:
+        conn.close()
+        return JSONResponse({"status": "ignored", "reason": "artisan_not_found"})
+
+    known_from = normalize_phone(artisan["whatsapp_phone"] or artisan["phone"] or "")
+    if known_from and from_number != known_from:
+        conn.close()
+        return JSONResponse({"status": "ignored", "reason": "sender_does_not_match_artisan"})
+
+    pending = find_pending_intake(conn, artisan["id"], sender["id"])
+    conn.close()
+
+    if media_url:
+        intake = await process_whatsapp_intake(artisan, sender, media_url, body)
+        summary = compose_intake_summary(intake, sender["phone_e164"])
+        send_whatsapp(from_number, summary, sender["phone_e164"])
+        return JSONResponse({
+            "status": "pending_confirmation",
+            "intake_id": intake["id"],
+            "detected_client_phone": intake["client_phone"],
+        })
+
+    if pending:
+        text = body.strip()
+        upper = text.upper()
+        if upper in {"OK", "OUI", "VALIDER", "GO"}:
+            conn = get_db()
+            intake = find_pending_intake(conn, artisan["id"], sender["id"])
+            try:
+                created = confirm_intake_to_quote(conn, artisan, sender, intake)
+                conn.close()
+                send_whatsapp(
+                    from_number,
+                    f"C'est validé. Devis #{created['quote_id']} créé et relances programmées depuis {sender['phone_e164']}.",
+                    sender["phone_e164"],
+                )
+                return JSONResponse({"status": "quote_created", "quote_id": created["quote_id"]})
+            except HTTPException as exc:
+                conn.close()
+                send_whatsapp(from_number, str(exc.detail), sender["phone_e164"])
+                return JSONResponse({"status": "error", "detail": exc.detail}, status_code=400)
+
+        if upper in {"CANCEL", "ANNULER", "STOP"}:
+            conn = get_db()
+            conn.execute("UPDATE intake_sessions SET status = 'cancelled' WHERE id = ?", (pending["id"],))
+            conn.commit()
+            conn.close()
+            send_whatsapp(from_number, "Intake annulé. Envoie un nouveau devis quand tu veux.", sender["phone_e164"])
+            return JSONResponse({"status": "cancelled", "intake_id": pending["id"]})
+
+        conn = get_db()
+        updated = apply_intake_corrections(conn, pending, text)
+        conn.close()
+        send_whatsapp(from_number, compose_intake_summary(updated, sender["phone_e164"]), sender["phone_e164"])
+        return JSONResponse({"status": "updated", "intake_id": updated["id"]})
+
+    send_whatsapp(
+        from_number,
+        "Envoie une photo ou un PDF du devis sur ce numéro. Après analyse, je te demanderai simplement de répondre OK pour lancer les relances.",
+        sender["phone_e164"],
+    )
+    return JSONResponse({"status": "ready"})
 
 
 @app.get("/health")
@@ -1067,6 +1391,7 @@ async def health():
     conn = get_db()
     artisan_count = conn.execute("SELECT COUNT(*) AS c FROM artisans").fetchone()["c"]
     quote_count = conn.execute("SELECT COUNT(*) AS c FROM quotes").fetchone()["c"]
+    intake_count = conn.execute("SELECT COUNT(*) AS c FROM intake_sessions").fetchone()["c"]
     conn.close()
     return {
         "status": "ok",
@@ -1075,11 +1400,11 @@ async def health():
         "db_path": str(DB_PATH),
         "artisans": artisan_count,
         "quotes": quote_count,
+        "intakes": intake_count,
         "twilio_enabled": bool(TWILIO_SID and TWILIO_AUTH),
     }
 
 
 if __name__ == "__main__":
     import uvicorn
-
     uvicorn.run(app, host="0.0.0.0", port=8080)
