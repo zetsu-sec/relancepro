@@ -3,889 +3,1148 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>RelancePro - Automatisez le suivi de vos devis par WhatsApp</title>
-    <meta name="description" content="Envoyez une photo de votre devis par WhatsApp. Notre IA relance automatiquement vos clients. Service pour artisans : plombiers, électriciens, peintres.">
-    <meta property="og:title" content="RelancePro - Automatisez le suivi de vos devis">
-    <meta property="og:description" content="80% des devis non relancés sont perdus. RelancePro relance automatiquement vos clients par SMS.">
-    <meta property="og:image" content="https://via.placeholder.com/1200x630/1a365d/f6ad55?text=RelancePro">
+    <title>RelancePro — Transformez plus de devis en chantiers</title>
+    <meta name="description" content="RelancePro aide les artisans à relancer automatiquement leurs devis et à signer plus de chantiers, sans passer leurs soirées au téléphone.">
+    <meta property="og:title" content="RelancePro — Transformez plus de devis en chantiers">
+    <meta property="og:description" content="Le suivi commercial des devis, pensé pour les artisans. Import du devis, relances automatiques, pilotage simple.">
     <meta property="og:type" content="website">
-    
-    <!-- Google Fonts -->
+    <meta property="og:url" content="https://relancepro-app.netlify.app">
+    <meta name="theme-color" content="#0f172a">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
+        :root {
+            --bg: #f8fafc;
+            --surface: #ffffff;
+            --surface-alt: #eef2ff;
+            --surface-dark: #0f172a;
+            --text: #0f172a;
+            --text-soft: #475569;
+            --text-muted: #64748b;
+            --line: #e2e8f0;
+            --primary: #1d4ed8;
+            --primary-dark: #1e3a8a;
+            --primary-soft: rgba(29, 78, 216, 0.08);
+            --success: #0f766e;
+            --shadow: 0 24px 60px rgba(15, 23, 42, 0.08);
+            --radius-xl: 28px;
+            --radius-lg: 20px;
+            --radius-md: 14px;
+            --max: 1180px;
+        }
+
         * {
+            box-sizing: border-box;
             margin: 0;
             padding: 0;
-            box-sizing: border-box;
+        }
+
+        html {
+            scroll-behavior: smooth;
         }
 
         body {
             font-family: 'Inter', sans-serif;
+            background: var(--bg);
+            color: var(--text);
             line-height: 1.6;
-            color: #333;
-            overflow-x: hidden;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        a {
+            color: inherit;
+            text-decoration: none;
+        }
+
+        img {
+            max-width: 100%;
+            display: block;
         }
 
         .container {
-            max-width: 1200px;
+            width: min(var(--max), calc(100% - 32px));
             margin: 0 auto;
-            padding: 0 20px;
         }
 
-        /* Colors */
-        :root {
-            --primary-blue: #1a365d;
-            --accent-orange: #f6ad55;
-            --whatsapp-green: #25D366;
-            --light-gray: #f8f9fa;
-            --text-gray: #6b7280;
+        .section {
+            padding: 104px 0;
         }
 
-        /* Hero Section */
+        .section-tight {
+            padding: 72px 0;
+        }
+
+        .eyebrow {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            padding: 10px 14px;
+            border-radius: 999px;
+            background: var(--primary-soft);
+            color: var(--primary-dark);
+            font-size: 0.92rem;
+            font-weight: 600;
+            letter-spacing: 0.01em;
+        }
+
+        .section-head {
+            max-width: 760px;
+            margin-bottom: 28px;
+        }
+
+        .section-head h2 {
+            font-size: clamp(2rem, 4.5vw, 3.2rem);
+            line-height: 1.08;
+            margin-top: 18px;
+            margin-bottom: 18px;
+            letter-spacing: -0.03em;
+        }
+
+        .section-head p {
+            color: var(--text-soft);
+            font-size: 1.08rem;
+        }
+
+        .site-header {
+            position: sticky;
+            top: 0;
+            z-index: 20;
+            backdrop-filter: blur(18px);
+            background: rgba(248, 250, 252, 0.82);
+            border-bottom: 1px solid rgba(226, 232, 240, 0.75);
+        }
+
+        .nav {
+            min-height: 78px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 24px;
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            font-weight: 800;
+            font-size: 1.1rem;
+            letter-spacing: -0.03em;
+        }
+
+        .brand-mark {
+            width: 42px;
+            height: 42px;
+            border-radius: 14px;
+            background: linear-gradient(135deg, var(--primary-dark), var(--primary));
+            box-shadow: inset 0 1px 0 rgba(255,255,255,0.2);
+        }
+
+        .nav-links {
+            display: flex;
+            align-items: center;
+            gap: 24px;
+            color: var(--text-soft);
+            font-size: 0.95rem;
+        }
+
+        .nav-links a:hover {
+            color: var(--text);
+        }
+
+        .btn-group {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px;
+        }
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 52px;
+            padding: 0 22px;
+            border-radius: 14px;
+            border: 1px solid transparent;
+            font-weight: 600;
+            transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+            cursor: pointer;
+        }
+
+        .btn:hover {
+            transform: translateY(-1px);
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, var(--primary), var(--primary-dark));
+            color: #fff;
+            box-shadow: 0 18px 34px rgba(29, 78, 216, 0.22);
+        }
+
+        .btn-secondary {
+            background: rgba(255,255,255,0.8);
+            border-color: var(--line);
+            color: var(--text);
+        }
+
         .hero {
-            background: linear-gradient(135deg, var(--primary-blue) 0%, #2c5282 100%);
-            color: white;
-            padding: 80px 0;
-            text-align: center;
             position: relative;
             overflow: hidden;
+            padding: 84px 0 72px;
+            background:
+                radial-gradient(circle at top left, rgba(59,130,246,0.10), transparent 32%),
+                radial-gradient(circle at right 20%, rgba(30,64,175,0.10), transparent 26%),
+                linear-gradient(180deg, #f8fafc 0%, #f8fafc 65%, #ffffff 100%);
         }
 
-        .hero::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            background: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><pattern id="grid" width="10" height="10" patternUnits="userSpaceOnUse"><path d="M 10 0 L 0 0 0 10" fill="none" stroke="%23ffffff" stroke-width="0.1" opacity="0.1"/></pattern></defs><rect width="100" height="100" fill="url(%23grid)"/></svg>');
-            opacity: 0.1;
+        .hero-grid {
+            display: grid;
+            grid-template-columns: 1.2fr 0.88fr;
+            gap: 36px;
+            align-items: center;
         }
 
-        .hero-content {
-            position: relative;
-            z-index: 1;
+        .hero-copy h1 {
+            font-size: clamp(2.8rem, 6vw, 5.2rem);
+            line-height: 0.98;
+            letter-spacing: -0.055em;
+            margin: 22px 0 22px;
+            max-width: 11ch;
         }
 
-        .hero h1 {
-            font-size: 3rem;
-            font-weight: 700;
-            margin-bottom: 20px;
+        .hero-copy p {
+            color: var(--text-soft);
+            font-size: 1.12rem;
+            max-width: 62ch;
+            margin-bottom: 28px;
+        }
+
+        .hero-points {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 14px;
+            margin-top: 32px;
+        }
+
+        .hero-point {
+            background: rgba(255,255,255,0.72);
+            border: 1px solid rgba(226,232,240,0.9);
+            border-radius: 18px;
+            padding: 18px;
+        }
+
+        .hero-point strong {
+            display: block;
+            font-size: 1.05rem;
+            margin-bottom: 4px;
+        }
+
+        .hero-point span {
+            color: var(--text-muted);
+            font-size: 0.95rem;
+        }
+
+        .hero-card {
+            background: var(--surface);
+            border: 1px solid rgba(226,232,240,0.9);
+            border-radius: var(--radius-xl);
+            box-shadow: var(--shadow);
+            padding: 30px;
+        }
+
+        .hero-card-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 18px;
+            margin-bottom: 28px;
+        }
+
+        .hero-card-kicker {
+            font-size: 0.9rem;
+            color: var(--text-muted);
+            margin-bottom: 6px;
+        }
+
+        .hero-card h3 {
+            font-size: 1.4rem;
             line-height: 1.2;
+            letter-spacing: -0.03em;
         }
 
-        .hero .subtitle {
-            font-size: 1.2rem;
-            margin-bottom: 40px;
-            opacity: 0.9;
-            max-width: 600px;
-            margin-left: auto;
-            margin-right: auto;
-        }
-
-        .cta-button {
-            display: inline-block;
-            background: var(--accent-orange);
-            color: var(--primary-blue);
-            padding: 18px 40px;
-            text-decoration: none;
-            border-radius: 50px;
-            font-weight: 600;
-            font-size: 1.1rem;
-            transition: all 0.3s ease;
-            box-shadow: 0 4px 15px rgba(246, 173, 85, 0.3);
-        }
-
-        .cta-button:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 6px 20px rgba(246, 173, 85, 0.4);
-        }
-
-        /* Problem Section */
-        .problem {
-            padding: 80px 0;
-            background: var(--light-gray);
-            text-align: center;
-        }
-
-        .problem h2 {
-            font-size: 2.5rem;
-            color: var(--primary-blue);
-            margin-bottom: 30px;
+        .hero-badge {
+            padding: 10px 12px;
+            border-radius: 999px;
+            background: rgba(15, 118, 110, 0.10);
+            color: var(--success);
+            font-size: 0.82rem;
             font-weight: 700;
+            white-space: nowrap;
         }
 
-        .stats {
+        .signal-list {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-            gap: 40px;
-            margin-top: 50px;
+            gap: 14px;
+            margin-bottom: 26px;
         }
 
-        .stat-item {
-            background: white;
-            padding: 30px;
-            border-radius: 15px;
-            box-shadow: 0 5px 15px rgba(0,0,0,0.1);
+        .signal-item {
+            display: grid;
+            grid-template-columns: 56px 1fr;
+            gap: 14px;
+            align-items: start;
+            padding: 16px;
+            border-radius: 18px;
+            background: #f8fafc;
+            border: 1px solid #edf2f7;
         }
 
-        .stat-number {
-            font-size: 3rem;
-            font-weight: 700;
-            color: var(--accent-orange);
+        .signal-number {
+            width: 56px;
+            height: 56px;
+            border-radius: 16px;
+            display: grid;
+            place-items: center;
+            background: linear-gradient(135deg, #dbeafe, #eff6ff);
+            color: var(--primary-dark);
+            font-weight: 800;
+            font-size: 1rem;
+        }
+
+        .signal-item strong {
             display: block;
+            margin-bottom: 4px;
+            font-size: 1rem;
         }
 
-        .stat-text {
-            color: var(--text-gray);
-            margin-top: 10px;
+        .signal-item span {
+            color: var(--text-muted);
+            font-size: 0.94rem;
         }
 
-        /* How It Works */
-        .how-it-works {
-            padding: 80px 0;
+        .hero-note {
+            color: var(--text-muted);
+            font-size: 0.92rem;
+            border-top: 1px solid var(--line);
+            padding-top: 18px;
         }
 
-        .how-it-works h2 {
-            text-align: center;
-            font-size: 2.5rem;
-            color: var(--primary-blue);
-            margin-bottom: 60px;
-            font-weight: 700;
-        }
-
-        .steps {
+        .logo-strip {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-            gap: 40px;
-            margin-top: 50px;
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+            gap: 14px;
+            margin-top: 34px;
         }
 
-        .step {
+        .logo-chip {
+            border-radius: 16px;
+            border: 1px solid var(--line);
+            background: rgba(255,255,255,0.75);
+            padding: 14px 16px;
             text-align: center;
-            padding: 30px;
-            border-radius: 15px;
-            background: white;
-            box-shadow: 0 5px 15px rgba(0,0,0,0.1);
-            transition: transform 0.3s ease;
-        }
-
-        .step:hover {
-            transform: translateY(-5px);
-        }
-
-        .step-icon {
-            font-size: 4rem;
-            margin-bottom: 20px;
-            display: block;
-        }
-
-        .step h3 {
-            font-size: 1.3rem;
-            color: var(--primary-blue);
-            margin-bottom: 15px;
+            font-size: 0.95rem;
+            color: var(--text-soft);
             font-weight: 600;
         }
 
-        .step p {
-            color: var(--text-gray);
-        }
-
-        /* Pricing */
-        .pricing {
-            padding: 80px 0;
-            background: var(--light-gray);
-            text-align: center;
-        }
-
-        .pricing h2 {
-            font-size: 2.5rem;
-            color: var(--primary-blue);
-            margin-bottom: 20px;
-            font-weight: 700;
-        }
-
-        .pricing .subtitle {
-            color: var(--text-gray);
-            margin-bottom: 50px;
-            font-size: 1.1rem;
-        }
-
-        .pricing-cards {
+        .stats-grid,
+        .cards-3,
+        .cards-4,
+        .pricing-grid,
+        .faq-grid,
+        .footer-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-            gap: 30px;
-            max-width: 800px;
-            margin: 0 auto;
+            gap: 20px;
         }
 
-        .pricing-card {
-            background: white;
-            border-radius: 20px;
-            padding: 40px 30px;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.1);
-            position: relative;
-            transition: transform 0.3s ease;
+        .stats-grid {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            margin-top: 36px;
         }
 
-        .pricing-card:hover {
-            transform: translateY(-10px);
+        .cards-3 {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
         }
 
-        .pricing-card.featured {
-            border: 3px solid var(--accent-orange);
-            transform: scale(1.05);
+        .cards-4 {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
         }
 
-        .pricing-card.featured::before {
-            content: 'POPULAIRE';
-            position: absolute;
-            top: -15px;
-            left: 50%;
-            transform: translateX(-50%);
-            background: var(--accent-orange);
-            color: white;
-            padding: 8px 20px;
-            border-radius: 20px;
-            font-size: 0.8rem;
-            font-weight: 600;
+        .pricing-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            margin-top: 34px;
         }
 
-        .plan-name {
-            font-size: 1.5rem;
-            font-weight: 600;
-            color: var(--primary-blue);
+        .faq-grid,
+        .footer-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .card {
+            background: var(--surface);
+            border: 1px solid var(--line);
+            border-radius: var(--radius-lg);
+            padding: 28px;
+            box-shadow: 0 10px 32px rgba(15, 23, 42, 0.04);
+        }
+
+        .card h3,
+        .card h4 {
+            line-height: 1.18;
+            letter-spacing: -0.03em;
             margin-bottom: 10px;
         }
 
-        .plan-price {
-            font-size: 3rem;
-            font-weight: 700;
-            color: var(--accent-orange);
-            margin-bottom: 5px;
+        .card p,
+        .card li {
+            color: var(--text-soft);
         }
 
-        .plan-period {
-            color: var(--text-gray);
-            margin-bottom: 20px;
-        }
-
-        .plan-features {
-            list-style: none;
-            margin-bottom: 30px;
-        }
-
-        .plan-features li {
-            padding: 8px 0;
-            color: var(--text-gray);
-        }
-
-        .plan-features li::before {
-            content: '✓';
-            color: var(--whatsapp-green);
-            font-weight: bold;
-            margin-right: 10px;
-        }
-
-        /* Testimonials */
-        .testimonials {
-            padding: 80px 0;
-        }
-
-        .testimonials h2 {
-            text-align: center;
-            font-size: 2.5rem;
-            color: var(--primary-blue);
-            margin-bottom: 20px;
-            font-weight: 700;
-        }
-
-        .testimonials .subtitle {
-            text-align: center;
-            color: var(--text-gray);
-            margin-bottom: 50px;
-            font-style: italic;
-        }
-
-        .testimonial-cards {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-            gap: 30px;
-        }
-
-        .testimonial {
-            background: white;
-            padding: 30px;
-            border-radius: 15px;
-            box-shadow: 0 5px 15px rgba(0,0,0,0.1);
-            border-left: 4px solid var(--accent-orange);
-        }
-
-        .testimonial-text {
-            font-style: italic;
-            margin-bottom: 20px;
-            color: var(--text-gray);
-        }
-
-        .testimonial-author {
-            font-weight: 600;
-            color: var(--primary-blue);
-        }
-
-        .testimonial-job {
-            color: var(--text-gray);
-            font-size: 0.9rem;
-        }
-
-        /* FAQ */
-        .faq {
-            padding: 80px 0;
-            background: var(--light-gray);
-        }
-
-        .faq h2 {
-            text-align: center;
-            font-size: 2.5rem;
-            color: var(--primary-blue);
-            margin-bottom: 50px;
-            font-weight: 700;
-        }
-
-        .faq-items {
-            max-width: 800px;
-            margin: 0 auto;
-        }
-
-        .faq-item {
-            background: white;
-            margin-bottom: 20px;
-            border-radius: 10px;
+        .stat-card {
+            position: relative;
             overflow: hidden;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
         }
 
-        .faq-question {
-            padding: 20px;
-            background: var(--primary-blue);
-            color: white;
-            cursor: pointer;
+        .stat-card::before {
+            content: '';
+            position: absolute;
+            inset: 0 0 auto 0;
+            height: 4px;
+            background: linear-gradient(90deg, var(--primary), var(--primary-dark));
+        }
+
+        .stat-value {
+            display: block;
+            font-size: clamp(2rem, 4vw, 2.8rem);
+            line-height: 1;
+            letter-spacing: -0.05em;
+            margin-bottom: 10px;
+            font-weight: 800;
+        }
+
+        .process {
+            background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+        }
+
+        .process-steps {
+            display: grid;
+            gap: 18px;
+            margin-top: 38px;
+        }
+
+        .process-step {
+            display: grid;
+            grid-template-columns: 72px 1fr;
+            gap: 20px;
+            align-items: start;
+            background: var(--surface);
+            border: 1px solid var(--line);
+            border-radius: 24px;
+            padding: 24px;
+            box-shadow: 0 10px 28px rgba(15, 23, 42, 0.04);
+        }
+
+        .step-index {
+            width: 72px;
+            height: 72px;
+            border-radius: 22px;
+            display: grid;
+            place-items: center;
+            background: linear-gradient(135deg, #dbeafe, #eff6ff);
+            color: var(--primary-dark);
+            font-size: 1.2rem;
+            font-weight: 800;
+        }
+
+        .check-list {
+            display: grid;
+            gap: 12px;
+            margin-top: 18px;
+        }
+
+        .check-item {
+            display: flex;
+            gap: 12px;
+            align-items: flex-start;
+        }
+
+        .check-mark {
+            width: 22px;
+            height: 22px;
+            margin-top: 2px;
+            border-radius: 999px;
+            background: rgba(15, 118, 110, 0.12);
+            color: var(--success);
+            display: grid;
+            place-items: center;
+            font-size: 0.85rem;
+            font-weight: 800;
+            flex: 0 0 auto;
+        }
+
+        .pricing-card {
+            position: relative;
+            overflow: hidden;
+        }
+
+        .pricing-card.featured {
+            border-color: rgba(29, 78, 216, 0.35);
+            box-shadow: 0 24px 50px rgba(29, 78, 216, 0.12);
+        }
+
+        .pricing-pill {
+            display: inline-block;
+            margin-bottom: 18px;
+            padding: 8px 12px;
+            border-radius: 999px;
+            background: var(--primary-soft);
+            color: var(--primary-dark);
+            font-weight: 700;
+            font-size: 0.84rem;
+        }
+
+        .price {
+            display: flex;
+            align-items: flex-end;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+
+        .price strong {
+            font-size: clamp(2.4rem, 4vw, 3.6rem);
+            line-height: 1;
+            letter-spacing: -0.05em;
+        }
+
+        .price span {
+            color: var(--text-muted);
+            font-weight: 500;
+            padding-bottom: 8px;
+        }
+
+        .list {
+            list-style: none;
+            display: grid;
+            gap: 12px;
+            margin: 24px 0 28px;
+        }
+
+        .list li {
+            display: flex;
+            gap: 12px;
+            align-items: flex-start;
+        }
+
+        .list li::before {
+            content: '';
+            width: 9px;
+            height: 9px;
+            border-radius: 999px;
+            background: var(--primary);
+            margin-top: 10px;
+            flex: 0 0 auto;
+        }
+
+        .lead-section {
+            background: var(--surface-dark);
+            color: #fff;
+        }
+
+        .lead-grid {
+            display: grid;
+            grid-template-columns: 0.95fr 1.05fr;
+            gap: 28px;
+            align-items: start;
+        }
+
+        .lead-copy p,
+        .lead-copy li {
+            color: rgba(255,255,255,0.78);
+        }
+
+        .lead-card {
+            background: rgba(255,255,255,0.98);
+            color: var(--text);
+            border-radius: 28px;
+            padding: 28px;
+            box-shadow: 0 32px 60px rgba(2, 6, 23, 0.24);
+        }
+
+        .form-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 16px;
+        }
+
+        .field {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .field.full {
+            grid-column: 1 / -1;
+        }
+
+        label {
             font-weight: 600;
-            transition: background 0.3s ease;
+            font-size: 0.95rem;
+            color: var(--text);
         }
 
-        .faq-question:hover {
-            background: #2c5282;
+        input,
+        select,
+        textarea {
+            width: 100%;
+            border: 1px solid #cbd5e1;
+            background: #fff;
+            color: var(--text);
+            border-radius: 14px;
+            padding: 15px 16px;
+            font: inherit;
+            transition: border-color 0.2s ease, box-shadow 0.2s ease;
         }
 
-        .faq-answer {
-            padding: 20px;
-            color: var(--text-gray);
+        input:focus,
+        select:focus,
+        textarea:focus {
+            outline: none;
+            border-color: var(--primary);
+            box-shadow: 0 0 0 4px rgba(29, 78, 216, 0.12);
+        }
+
+        textarea {
+            min-height: 120px;
+            resize: vertical;
+        }
+
+        .bot-field {
             display: none;
         }
 
-        .faq-answer.active {
-            display: block;
+        .form-note {
+            color: var(--text-muted);
+            font-size: 0.9rem;
+            margin-top: 14px;
         }
 
-        /* Signup */
-        .signup {
-            padding: 80px 0;
-            text-align: center;
+        .faq-item {
+            padding: 24px;
         }
 
-        .signup h2 {
-            font-size: 2.5rem;
-            color: var(--primary-blue);
-            margin-bottom: 20px;
-            font-weight: 700;
+        .faq-item h3 {
+            font-size: 1.08rem;
+            margin-bottom: 10px;
         }
 
-        .signup .subtitle {
-            color: var(--text-gray);
-            margin-bottom: 40px;
-            font-size: 1.1rem;
-        }
-
-        .signup-form {
-            max-width: 500px;
-            margin: 0 auto;
-            background: white;
-            padding: 40px;
-            border-radius: 20px;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.1);
-        }
-
-        .form-group {
-            margin-bottom: 20px;
-            text-align: left;
-        }
-
-        .form-group label {
-            display: block;
-            margin-bottom: 5px;
-            font-weight: 500;
-            color: var(--primary-blue);
-        }
-
-        .form-group input,
-        .form-group select {
-            width: 100%;
-            padding: 15px;
-            border: 2px solid #e5e7eb;
-            border-radius: 10px;
-            font-size: 1rem;
-            transition: border-color 0.3s ease;
-        }
-
-        .form-group input:focus,
-        .form-group select:focus {
-            outline: none;
-            border-color: var(--accent-orange);
-        }
-
-        .submit-button {
-            width: 100%;
-            background: var(--whatsapp-green);
-            color: white;
-            padding: 18px;
-            border: none;
-            border-radius: 10px;
-            font-size: 1.1rem;
-            font-weight: 600;
-            cursor: pointer;
-            transition: all 0.3s ease;
-        }
-
-        .submit-button:hover {
-            background: #128C7E;
-            transform: translateY(-2px);
-        }
-
-        /* Footer */
         .footer {
-            background: var(--primary-blue);
-            color: white;
-            padding: 40px 0;
-            text-align: center;
+            padding: 36px 0 52px;
+            background: #fff;
+            border-top: 1px solid var(--line);
         }
 
-        .footer-content {
+        .footer-grid {
+            margin-bottom: 28px;
+        }
+
+        .footer-col p,
+        .footer-col a,
+        .footer-bottom {
+            color: var(--text-muted);
+        }
+
+        .footer-col h4 {
+            margin-bottom: 12px;
+            font-size: 1rem;
+        }
+
+        .footer-links {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-            gap: 30px;
-            margin-bottom: 30px;
-        }
-
-        .footer h3 {
-            font-size: 1.5rem;
-            margin-bottom: 15px;
-            color: var(--accent-orange);
-        }
-
-        .footer a {
-            color: white;
-            text-decoration: none;
-            opacity: 0.8;
-            transition: opacity 0.3s ease;
-        }
-
-        .footer a:hover {
-            opacity: 1;
+            gap: 8px;
         }
 
         .footer-bottom {
-            border-top: 1px solid rgba(255,255,255,0.2);
+            display: flex;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+            border-top: 1px solid var(--line);
             padding-top: 20px;
-            opacity: 0.7;
+            font-size: 0.92rem;
         }
 
-        /* WhatsApp styling */
-        .whatsapp-element {
-            color: var(--whatsapp-green);
+        .reveal {
+            opacity: 0;
+            transform: translateY(18px);
+            transition: opacity 0.55s ease, transform 0.55s ease;
         }
 
-        /* Mobile Responsiveness */
-        @media (max-width: 768px) {
-            .hero h1 {
-                font-size: 2rem;
+        .reveal.visible {
+            opacity: 1;
+            transform: translateY(0);
+        }
+
+        @media (max-width: 1080px) {
+            .hero-grid,
+            .lead-grid,
+            .pricing-grid,
+            .faq-grid,
+            .footer-grid,
+            .cards-4 {
+                grid-template-columns: 1fr;
             }
-            
-            .hero .subtitle {
-                font-size: 1rem;
+
+            .cards-3,
+            .stats-grid,
+            .logo-strip,
+            .hero-points {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
             }
-            
-            .container {
-                padding: 0 15px;
+        }
+
+        @media (max-width: 760px) {
+            .section {
+                padding: 80px 0;
             }
-            
+
+            .section-tight {
+                padding: 60px 0;
+            }
+
+            .nav {
+                min-height: 72px;
+            }
+
+            .nav-links {
+                display: none;
+            }
+
             .hero {
-                padding: 60px 0;
+                padding-top: 54px;
             }
-            
-            .problem, .how-it-works, .pricing, .testimonials, .faq, .signup {
-                padding: 60px 0;
-            }
-        }
 
-        @media (max-width: 480px) {
-            .hero h1 {
-                font-size: 1.5rem;
+            .hero-copy h1 {
+                max-width: 100%;
             }
-            
-            .stats {
-                grid-template-columns: 1fr;
-            }
-            
-            .steps {
-                grid-template-columns: 1fr;
-            }
-            
-            .pricing-cards {
-                grid-template-columns: 1fr;
-            }
-            
-            .testimonial-cards {
-                grid-template-columns: 1fr;
-            }
-        }
 
-        /* Smooth scrolling */
-        html {
-            scroll-behavior: smooth;
+            .cards-3,
+            .stats-grid,
+            .hero-points,
+            .logo-strip,
+            .form-grid {
+                grid-template-columns: 1fr;
+            }
+
+            .process-step,
+            .signal-item {
+                grid-template-columns: 1fr;
+            }
+
+            .step-index,
+            .signal-number {
+                width: 56px;
+                height: 56px;
+                border-radius: 16px;
+            }
         }
     </style>
 </head>
 <body>
-    <!-- Hero Section -->
-    <section class="hero">
-        <div class="container">
-            <div class="hero-content">
-                <h1>Vos devis se perdent ?<br>On les relance pour vous.</h1>
-                <p class="subtitle">Envoyez une photo de votre devis par <span class="whatsapp-element">WhatsApp</span>. On relance votre client automatiquement.</p>
-                <a href="#signup" class="cta-button">Essayer gratuitement</a>
-            </div>
+    <header class="site-header">
+        <div class="container nav">
+            <a href="#top" class="brand">
+                <span class="brand-mark"></span>
+                <span>RelancePro</span>
+            </a>
+            <nav class="nav-links">
+                <a href="#probleme">Problème</a>
+                <a href="#solution">Solution</a>
+                <a href="#tarifs">Tarifs</a>
+                <a href="#faq">FAQ</a>
+            </nav>
+            <a href="#demo" class="btn btn-secondary">Demander une démo</a>
         </div>
-    </section>
+    </header>
 
-    <!-- Problem Section -->
-    <section class="problem">
-        <div class="container">
-            <h2>80% des devis non relancés sont perdus</h2>
-            <p style="font-size: 1.2rem; color: var(--text-gray); margin-bottom: 30px;">
-                En tant qu'artisan, vous savez que suivre vos devis prend du temps.<br>
-                Mais ne pas les relancer vous coûte cher.
-            </p>
-            
-            <div class="stats">
-                <div class="stat-item">
-                    <span class="stat-number">€8-15K</span>
-                    <p class="stat-text">Revenus perdus par mois<br>faute de relance</p>
+    <main id="top">
+        <section class="hero">
+            <div class="container hero-grid">
+                <div class="hero-copy reveal visible">
+                    <span class="eyebrow">Le suivi de devis pensé pour les artisans</span>
+                    <h1>Chaque devis non relancé est un chantier qui s’éloigne.</h1>
+                    <p>
+                        RelancePro aide les artisans à reprendre le contrôle de leurs devis en automatisant le suivi commercial:
+                        import du devis, relances SMS planifiées, réponses centralisées, pilotage simple.
+                    </p>
+                    <div class="btn-group">
+                        <a href="#demo" class="btn btn-primary">Recevoir une démo</a>
+                        <a href="#solution" class="btn btn-secondary">Voir comment ça fonctionne</a>
+                    </div>
+                    <div class="hero-points">
+                        <div class="hero-point">
+                            <strong>Plus de signatures</strong>
+                            <span>Une relance sérieuse vaut mieux qu’un devis oublié.</span>
+                        </div>
+                        <div class="hero-point">
+                            <strong>Moins d’administratif</strong>
+                            <span>Le suivi part automatiquement, sans y penser chaque soir.</span>
+                        </div>
+                        <div class="hero-point">
+                            <strong>Zéro application imposée</strong>
+                            <span>Un service web simple, pensé pour un usage terrain.</span>
+                        </div>
+                    </div>
                 </div>
-                <div class="stat-item">
-                    <span class="stat-number">80%</span>
-                    <p class="stat-text">Des devis jamais relancés<br>sont définitivement perdus</p>
-                </div>
-                <div class="stat-item">
-                    <span class="stat-number">3x</span>
-                    <p class="stat-text">Plus de chances d'obtenir<br>le chantier avec une relance</p>
-                </div>
+
+                <aside class="hero-card reveal">
+                    <div class="hero-card-top">
+                        <div>
+                            <div class="hero-card-kicker">Ce que RelancePro automatise</div>
+                            <h3>Un suivi commercial propre, sans usine à gaz.</h3>
+                        </div>
+                        <span class="hero-badge">Bêta privée</span>
+                    </div>
+                    <div class="signal-list">
+                        <div class="signal-item">
+                            <div class="signal-number">01</div>
+                            <div>
+                                <strong>Import d’un devis en photo ou PDF</strong>
+                                <span>Les informations utiles sont extraites pour préparer le suivi client.</span>
+                            </div>
+                        </div>
+                        <div class="signal-item">
+                            <div class="signal-number">02</div>
+                            <div>
+                                <strong>Plan de relance automatique</strong>
+                                <span>Les rappels sont envoyés au bon moment, sans oubli ni délai excessif.</span>
+                            </div>
+                        </div>
+                        <div class="signal-item">
+                            <div class="signal-number">03</div>
+                            <div>
+                                <strong>Suivi centralisé</strong>
+                                <span>Vous voyez quels devis avancent, quels clients répondent et où agir en priorité.</span>
+                            </div>
+                        </div>
+                    </div>
+                    <p class="hero-note">
+                        Pensé pour les plombiers, électriciens, chauffagistes, peintres, menuisiers et autres métiers où le temps terrain passe avant l’administratif.
+                    </p>
+                </aside>
             </div>
-        </div>
-    </section>
 
-    <!-- How It Works -->
-    <section class="how-it-works">
-        <div class="container">
-            <h2>Comment ça marche ?</h2>
-            <div class="steps">
-                <div class="step">
-                    <span class="step-icon">📸</span>
-                    <h3>Photographiez votre devis</h3>
-                    <p>Prenez simplement une photo de votre devis terminé. Notre IA reconnaît automatiquement toutes les informations importantes.</p>
-                </div>
-                <div class="step">
-                    <span class="step-icon whatsapp-element">📱</span>
-                    <h3>Envoyez-le par WhatsApp</h3>
-                    <p>Transférez la photo sur notre numéro WhatsApp. En quelques secondes, nous extrayons le nom, téléphone et montant du client.</p>
-                </div>
-                <div class="step">
-                    <span class="step-icon">✅</span>
-                    <h3>On relance automatiquement</h3>
-                    <p>Notre système envoie une séquence de SMS personnalisés à votre client. Si il répond, vous êtes immédiatement notifié.</p>
-                </div>
+            <div class="container logo-strip reveal" aria-label="Métiers concernés">
+                <div class="logo-chip">Plomberie</div>
+                <div class="logo-chip">Électricité</div>
+                <div class="logo-chip">Peinture</div>
+                <div class="logo-chip">Menuiserie</div>
+                <div class="logo-chip">Chauffage</div>
             </div>
-        </div>
-    </section>
+        </section>
 
-    <!-- Pricing -->
-    <section class="pricing">
-        <div class="container">
-            <h2>Tarifs transparents</h2>
-            <p class="subtitle">Un seul devis récupéré = 10 mois d'abonnement</p>
-            
-            <div class="pricing-cards">
-                <div class="pricing-card">
-                    <div class="plan-name">Solo</div>
-                    <div class="plan-price">49€</div>
-                    <div class="plan-period">par mois</div>
-                    <ul class="plan-features">
-                        <li>30 devis par mois</li>
-                        <li>Extraction automatique des données</li>
-                        <li>3 SMS de relance par client</li>
-                        <li>Support par email</li>
-                    </ul>
-                    <a href="#signup" class="cta-button" style="display: block; text-align: center;">Choisir Solo</a>
+        <section id="probleme" class="section-tight">
+            <div class="container">
+                <div class="section-head reveal">
+                    <span class="eyebrow">Le vrai problème</span>
+                    <h2>Un devis envoyé sans suivi sérieux finit souvent en silence.</h2>
+                    <p>
+                        Dans beaucoup d’entreprises artisanales, les devis sont faits correctement mais le suivi dépend du temps disponible.
+                        Résultat: les relances passent après le chantier, le téléphone, les urgences et la paperasse.
+                    </p>
                 </div>
-                
-                <div class="pricing-card featured">
-                    <div class="plan-name">Pro</div>
-                    <div class="plan-price">79€</div>
-                    <div class="plan-period">par mois</div>
-                    <ul class="plan-features">
-                        <li>Devis illimités</li>
-                        <li>Extraction automatique des données</li>
-                        <li>5 SMS de relance par client</li>
-                        <li>Messages personnalisables</li>
-                        <li>Support prioritaire</li>
-                        <li>Statistiques avancées</li>
-                    </ul>
-                    <a href="#signup" class="cta-button" style="display: block; text-align: center;">Choisir Pro</a>
-                </div>
-            </div>
-        </div>
-    </section>
-
-    <!-- Testimonials -->
-    <section class="testimonials">
-        <div class="container">
-            <h2>Ce que disent nos artisans</h2>
-            <p class="subtitle">(Témoignages d'exemple - bientôt de vrais retours clients)</p>
-            
-            <div class="testimonial-cards">
-                <div class="testimonial">
-                    <p class="testimonial-text">"Depuis que j'utilise RelancePro, j'ai récupéré 3 chantiers que je pensais perdus. Ça m'a rapporté plus de 8000€ en un mois !"</p>
-                    <div class="testimonial-author">Jean-Michel D.</div>
-                    <div class="testimonial-job">Plombier, Lyon</div>
-                </div>
-                <div class="testimonial">
-                    <p class="testimonial-text">"Super simple à utiliser. Je prends une photo, j'envoie par WhatsApp et c'est tout. Mes clients me rappellent maintenant !"</p>
-                    <div class="testimonial-author">Marie C.</div>
-                    <div class="testimonial-job">Électricienne, Marseille</div>
-                </div>
-                <div class="testimonial">
-                    <p class="testimonial-text">"Fini les devis oubliés dans un tiroir. Maintenant mes clients me relancent EUX pour savoir quand je peux commencer !"</p>
-                    <div class="testimonial-author">Pierre L.</div>
-                    <div class="testimonial-job">Peintre, Toulouse</div>
+                <div class="stats-grid">
+                    <article class="card stat-card reveal">
+                        <span class="stat-value">Trop tard</span>
+                        <p>La relance arrive souvent quand le client a déjà avancé avec quelqu’un d’autre.</p>
+                    </article>
+                    <article class="card stat-card reveal">
+                        <span class="stat-value">Trop flou</span>
+                        <p>Sans tableau de suivi, il devient difficile de savoir quels devis doivent être repris en priorité.</p>
+                    </article>
+                    <article class="card stat-card reveal">
+                        <span class="stat-value">Trop manuel</span>
+                        <p>Relancer un à un les devis prend du temps, casse le rythme et n’est jamais prioritaire sur le terrain.</p>
+                    </article>
                 </div>
             </div>
-        </div>
-    </section>
+        </section>
 
-    <!-- FAQ -->
-    <section class="faq">
-        <div class="container">
-            <h2>Questions fréquentes</h2>
-            
-            <div class="faq-items">
-                <div class="faq-item">
-                    <div class="faq-question" onclick="toggleFaq(this)">
-                        Comment l'IA reconnaît-elle les informations sur mon devis ?
-                    </div>
-                    <div class="faq-answer">
-                        Notre intelligence artificielle analyse la photo de votre devis et extrait automatiquement le nom du client, son numéro de téléphone et le montant total. Elle fonctionne même avec des écritures manuscrites.
-                    </div>
+        <section id="solution" class="section process">
+            <div class="container">
+                <div class="section-head reveal">
+                    <span class="eyebrow">La solution</span>
+                    <h2>Un système simple pour ne plus laisser les devis refroidir.</h2>
+                    <p>
+                        RelancePro ne remplace pas votre relation client. Il structure le suivi pour que chaque devis soit relancé avec méthode,
+                        au bon moment, avec une présentation propre et cohérente.
+                    </p>
                 </div>
-                
-                <div class="faq-item">
-                    <div class="faq-question" onclick="toggleFaq(this)">
-                        Que se passe-t-il si le client répond aux SMS ?
-                    </div>
-                    <div class="faq-answer">
-                        Dès qu'un client répond à nos SMS de relance, vous recevez immédiatement une notification sur WhatsApp avec sa réponse. Vous pouvez alors reprendre contact directement avec lui.
-                    </div>
-                </div>
-                
-                <div class="faq-item">
-                    <div class="faq-question" onclick="toggleFaq(this)">
-                        Les SMS sont-ils personnalisés selon mon métier ?
-                    </div>
-                    <div class="faq-answer">
-                        Oui ! Les messages sont adaptés à votre secteur (plomberie, électricité, peinture, etc.) et mentionnent le type de travaux et le montant de votre devis pour plus de crédibilité.
-                    </div>
-                </div>
-                
-                <div class="faq-item">
-                    <div class="faq-question" onclick="toggleFaq(this)">
-                        Puis-je essayer avant de m'abonner ?
-                    </div>
-                    <div class="faq-answer">
-                        Absolument ! Vous bénéficiez d'un essai gratuit de 7 jours pour tester le service avec 5 devis inclus. Aucune carte bancaire requise pour commencer.
-                    </div>
-                </div>
-                
-                <div class="faq-item">
-                    <div class="faq-question" onclick="toggleFaq(this)">
-                        Mes données sont-elles sécurisées ?
-                    </div>
-                    <div class="faq-answer">
-                        Vos devis et données clients sont cryptés et stockés de façon sécurisée. Nous respectons le RGPD et ne conservons les informations que le temps nécessaire aux relances.
-                    </div>
+
+                <div class="process-steps">
+                    <article class="process-step reveal">
+                        <div class="step-index">1</div>
+                        <div>
+                            <h3>Vous transmettez le devis</h3>
+                            <p>Photo, scan ou PDF: le devis est importé dans le système pour préparer automatiquement le suivi commercial.</p>
+                            <div class="check-list">
+                                <div class="check-item"><span class="check-mark">•</span><span>Informations client et montant pré-remplis</span></div>
+                                <div class="check-item"><span class="check-mark">•</span><span>Usage pensé pour le mobile comme pour le bureau</span></div>
+                            </div>
+                        </div>
+                    </article>
+
+                    <article class="process-step reveal">
+                        <div class="step-index">2</div>
+                        <div>
+                            <h3>RelancePro pilote le calendrier</h3>
+                            <p>Les relances partent selon une séquence définie pour maintenir la pression commerciale sans donner l’impression de harceler.</p>
+                            <div class="check-list">
+                                <div class="check-item"><span class="check-mark">•</span><span>Rythme de relance cohérent</span></div>
+                                <div class="check-item"><span class="check-mark">•</span><span>Messages professionnels et contextualisés</span></div>
+                            </div>
+                        </div>
+                    </article>
+
+                    <article class="process-step reveal">
+                        <div class="step-index">3</div>
+                        <div>
+                            <h3>Vous intervenez uniquement quand ça compte</h3>
+                            <p>Quand un client répond ou montre un signal d’intérêt, vous reprenez la main au bon moment, avec le bon contexte.</p>
+                            <div class="check-list">
+                                <div class="check-item"><span class="check-mark">•</span><span>Vision claire sur les devis chauds</span></div>
+                                <div class="check-item"><span class="check-mark">•</span><span>Moins d’administratif, plus de temps sur le terrain</span></div>
+                            </div>
+                        </div>
+                    </article>
                 </div>
             </div>
-        </div>
-    </section>
+        </section>
 
-    <!-- Signup -->
-    <section id="signup" class="signup">
-        <div class="container">
-            <h2>Commencez votre essai gratuit</h2>
-            <p class="subtitle">7 jours d'essai • 5 devis inclus • Sans engagement</p>
-            
-            <form class="signup-form" action="#" method="POST">
-                <div class="form-group">
-                    <label for="name">Prénom et Nom *</label>
-                    <input type="text" id="name" name="name" required>
+        <section class="section-tight">
+            <div class="container">
+                <div class="section-head reveal">
+                    <span class="eyebrow">Pourquoi ça change la donne</span>
+                    <h2>Un outil utile ne doit pas demander une heure de gestion de plus.</h2>
+                    <p>
+                        Le bon produit pour ce marché n’est pas un CRM complexe. C’est un système sobre, immédiatement compréhensible,
+                        qui aide une petite structure à signer plus sans ajouter de friction.
+                    </p>
                 </div>
-                
-                <div class="form-group">
-                    <label for="phone">Téléphone *</label>
-                    <input type="tel" id="phone" name="phone" required>
+                <div class="cards-4">
+                    <article class="card reveal">
+                        <h3>Simple à adopter</h3>
+                        <p>Pas besoin de former toute l’entreprise sur un outil lourd ou de changer les habitudes de travail.</p>
+                    </article>
+                    <article class="card reveal">
+                        <h3>Orienté résultat</h3>
+                        <p>Le sujet n’est pas la gestion commerciale en général. Le sujet est de récupérer plus de devis signés.</p>
+                    </article>
+                    <article class="card reveal">
+                        <h3>Compatible terrain</h3>
+                        <p>Le suivi peut commencer depuis un téléphone, mais le pilotage reste accessible sur le web quand il faut revoir l’activité.</p>
+                    </article>
+                    <article class="card reveal">
+                        <h3>Crédible pour une TPE</h3>
+                        <p>Un artisan veut une solution claire, rapide à comprendre, avec un coût simple et une vraie utilité métier.</p>
+                    </article>
                 </div>
-                
-                <div class="form-group">
-                    <label for="email">Email *</label>
-                    <input type="email" id="email" name="email" required>
-                </div>
-                
-                <div class="form-group">
-                    <label for="metier">Votre métier *</label>
-                    <select id="metier" name="metier" required>
-                        <option value="">Choisissez votre métier</option>
-                        <option value="plombier">Plombier</option>
-                        <option value="electricien">Électricien</option>
-                        <option value="peintre">Peintre</option>
-                        <option value="menuisier">Menuisier</option>
-                        <option value="macon">Maçon</option>
-                        <option value="autre">Autre</option>
-                    </select>
-                </div>
-                
-                <button type="submit" class="submit-button">
-                    <span class="whatsapp-element">📱</span> Commencer mon essai gratuit
-                </button>
-                
-                <p style="margin-top: 15px; font-size: 0.9rem; color: var(--text-gray);">
-                    En vous inscrivant, vous acceptez nos conditions d'utilisation.
-                </p>
-            </form>
-        </div>
-    </section>
+            </div>
+        </section>
 
-    <!-- Footer -->
+        <section id="tarifs" class="section-tight">
+            <div class="container">
+                <div class="section-head reveal">
+                    <span class="eyebrow">Offre de lancement</span>
+                    <h2>Une tarification pensée pour rester simple.</h2>
+                    <p>
+                        L’objectif est que le service soit rentable dès qu’il aide à récupérer ne serait-ce qu’un devis supplémentaire.
+                    </p>
+                </div>
+
+                <div class="pricing-grid">
+                    <article class="card pricing-card reveal">
+                        <span class="pricing-pill">Pour démarrer</span>
+                        <h3>Solo</h3>
+                        <div class="price">
+                            <strong>49€</strong>
+                            <span>/ mois</span>
+                        </div>
+                        <p>Pour l’artisan ou la petite structure qui veut professionnaliser le suivi sans complexité.</p>
+                        <ul class="list">
+                            <li>Jusqu’à 30 devis suivis par mois</li>
+                            <li>Relances automatiques par SMS</li>
+                            <li>Vue simple sur les réponses et les opportunités</li>
+                            <li>Onboarding accompagné</li>
+                        </ul>
+                        <a href="#demo" class="btn btn-secondary">Être recontacté</a>
+                    </article>
+
+                    <article class="card pricing-card featured reveal">
+                        <span class="pricing-pill">Pour les structures plus actives</span>
+                        <h3>Pro</h3>
+                        <div class="price">
+                            <strong>79€</strong>
+                            <span>/ mois</span>
+                        </div>
+                        <p>Pour les entreprises qui émettent beaucoup de devis et veulent un suivi commercial plus constant.</p>
+                        <ul class="list">
+                            <li>Volume étendu de devis suivis</li>
+                            <li>Relances et pilotage renforcés</li>
+                            <li>Priorisation des dossiers à reprendre</li>
+                            <li>Accompagnement de mise en place</li>
+                        </ul>
+                        <a href="#demo" class="btn btn-primary">Demander une démo</a>
+                    </article>
+                </div>
+            </div>
+        </section>
+
+        <section id="demo" class="section lead-section">
+            <div class="container lead-grid">
+                <div class="lead-copy reveal">
+                    <span class="eyebrow">Accès anticipé</span>
+                    <h2 style="margin-top:18px; margin-bottom:18px; font-size:clamp(2rem, 4vw, 3.2rem); line-height:1.08; letter-spacing:-0.04em;">Recevez une démo et dites-nous comment vous gérez vos devis aujourd’hui.</h2>
+                    <p>
+                        RelancePro est en phase de lancement. Nous prenons les premiers retours terrain pour affiner le produit avec des artisans qui ont un vrai volume de devis.
+                    </p>
+                    <div class="check-list" style="margin-top:24px;">
+                        <div class="check-item"><span class="check-mark">•</span><span>Démo produit et retour sur votre usage actuel</span></div>
+                        <div class="check-item"><span class="check-mark">•</span><span>Priorité aux entreprises qui envoient régulièrement des devis</span></div>
+                        <div class="check-item"><span class="check-mark">•</span><span>Aucune application à installer pour démarrer</span></div>
+                    </div>
+                </div>
+
+                <div class="lead-card reveal">
+                    <form name="relancepro-demo" method="POST" data-netlify="true" netlify-honeypot="bot-field">
+                        <input type="hidden" name="form-name" value="relancepro-demo">
+                        <p class="bot-field">
+                            <label>Ne pas remplir ce champ <input name="bot-field"></label>
+                        </p>
+                        <div class="form-grid">
+                            <div class="field">
+                                <label for="nom">Nom</label>
+                                <input id="nom" name="nom" type="text" placeholder="Jean Dupont" required>
+                            </div>
+                            <div class="field">
+                                <label for="entreprise">Entreprise</label>
+                                <input id="entreprise" name="entreprise" type="text" placeholder="Dupont Plomberie" required>
+                            </div>
+                            <div class="field">
+                                <label for="email">Email</label>
+                                <input id="email" name="email" type="email" placeholder="contact@entreprise.fr" required>
+                            </div>
+                            <div class="field">
+                                <label for="telephone">Téléphone</label>
+                                <input id="telephone" name="telephone" type="tel" placeholder="06 12 34 56 78" required>
+                            </div>
+                            <div class="field">
+                                <label for="metier">Métier</label>
+                                <select id="metier" name="metier" required>
+                                    <option value="">Sélectionnez</option>
+                                    <option>Plombier</option>
+                                    <option>Électricien</option>
+                                    <option>Peintre</option>
+                                    <option>Menuisier</option>
+                                    <option>Chauffagiste</option>
+                                    <option>Maçon</option>
+                                    <option>Autre</option>
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label for="volume">Volume de devis / mois</label>
+                                <select id="volume" name="volume" required>
+                                    <option value="">Sélectionnez</option>
+                                    <option>1 à 10</option>
+                                    <option>11 à 30</option>
+                                    <option>31 à 75</option>
+                                    <option>75+</option>
+                                </select>
+                            </div>
+                            <div class="field full">
+                                <label for="message">Comment gérez-vous vos relances aujourd’hui ?</label>
+                                <textarea id="message" name="message" placeholder="Exemple: appels manuels, SMS, tableur, rien de structuré..."></textarea>
+                            </div>
+                            <div class="field full">
+                                <button type="submit" class="btn btn-primary" style="width:100%;">Demander une démo</button>
+                                <p class="form-note">Formulaire hébergé par Netlify. Nous vous recontactons pour organiser un échange et vérifier l’adéquation avec votre activité.</p>
+                            </div>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </section>
+
+        <section id="faq" class="section-tight">
+            <div class="container">
+                <div class="section-head reveal">
+                    <span class="eyebrow">Questions fréquentes</span>
+                    <h2>Les points essentiels, sans jargon.</h2>
+                </div>
+                <div class="faq-grid">
+                    <article class="card faq-item reveal">
+                        <h3>Faut-il installer une application ?</h3>
+                        <p>Non. La direction privilégiée est un service web simple, utilisable rapidement, sans déploiement lourd sur le téléphone des équipes.</p>
+                    </article>
+                    <article class="card faq-item reveal">
+                        <h3>Est-ce un CRM complet ?</h3>
+                        <p>Non. RelancePro vise d’abord un problème précis: mieux suivre les devis pour signer plus de chantiers, sans complexité inutile.</p>
+                    </article>
+                    <article class="card faq-item reveal">
+                        <h3>Pourquoi les relances sont-elles automatisées ?</h3>
+                        <p>Parce qu’en pratique, les relances passent souvent après le terrain. L’automatisation apporte de la régularité et réduit les oublis.</p>
+                    </article>
+                    <article class="card faq-item reveal">
+                        <h3>À qui s’adresse le service ?</h3>
+                        <p>Aux artisans et petites structures qui envoient des devis régulièrement et veulent un suivi plus rigoureux sans se compliquer la vie.</p>
+                    </article>
+                </div>
+            </div>
+        </section>
+    </main>
+
     <footer class="footer">
         <div class="container">
-            <div class="footer-content">
-                <div>
-                    <h3>RelancePro</h3>
-                    <p>Automatisez le suivi de vos devis<br>et récupérez plus de chantiers.</p>
+            <div class="footer-grid">
+                <div class="footer-col">
+                    <div class="brand" style="margin-bottom:14px;">
+                        <span class="brand-mark"></span>
+                        <span>RelancePro</span>
+                    </div>
+                    <p>Solution de suivi de devis pour artisans. Objectif: transformer plus de devis en chantiers, avec moins de charge mentale commerciale.</p>
                 </div>
-                <div>
-                    <h3>Contact</h3>
-                    <p>Email: contact@relancepro.fr</p>
-                    <p>Support: support@relancepro.fr</p>
-                </div>
-                <div>
-                    <h3>Légal</h3>
-                    <p><a href="#">Mentions légales</a></p>
-                    <p><a href="#">Politique de confidentialité</a></p>
-                    <p><a href="#">CGU</a></p>
+                <div class="footer-col">
+                    <h4>Informations</h4>
+                    <div class="footer-links">
+                        <a href="#demo">Demander une démo</a>
+                        <a href="#faq">Questions fréquentes</a>
+                        <a href="#">Mentions légales</a>
+                        <a href="#">Politique de confidentialité</a>
+                    </div>
                 </div>
             </div>
             <div class="footer-bottom">
-                <p>&copy; 2024 RelancePro. Tous droits réservés.</p>
+                <span>© RelancePro — Tous droits réservés.</span>
+                <span>Site de présentation — accès anticipé en cours.</span>
             </div>
         </div>
     </footer>
 
     <script>
-        // Smooth scrolling for CTA buttons
-        document.querySelectorAll('a[href^="#"]').forEach(anchor => {
-            anchor.addEventListener('click', function (e) {
-                e.preventDefault();
-                const target = document.querySelector(this.getAttribute('href'));
-                if (target) {
-                    target.scrollIntoView({
-                        behavior: 'smooth',
-                        block: 'start'
-                    });
+        const observer = new IntersectionObserver((entries) => {
+            entries.forEach((entry) => {
+                if (entry.isIntersecting) {
+                    entry.target.classList.add('visible');
+                    observer.unobserve(entry.target);
                 }
             });
-        });
+        }, { threshold: 0.12 });
 
-        // FAQ Toggle
-        function toggleFaq(element) {
-            const answer = element.nextElementSibling;
-            const isActive = answer.classList.contains('active');
-            
-            // Close all FAQ answers
-            document.querySelectorAll('.faq-answer').forEach(answer => {
-                answer.classList.remove('active');
-            });
-            
-            // Open clicked answer if it wasn't active
-            if (!isActive) {
-                answer.classList.add('active');
+        document.querySelectorAll('.reveal').forEach((element, index) => {
+            if (!element.classList.contains('visible')) {
+                element.style.transitionDelay = `${Math.min(index * 35, 180)}ms`;
             }
-        }
-
-        // Form submission
-        document.querySelector('.signup-form').addEventListener('submit', function(e) {
-            e.preventDefault();
-            
-            // Get form data
-            const formData = new FormData(this);
-            const data = Object.fromEntries(formData);
-            
-            // Here you would normally send to your backend
-            console.log('Form data:', data);
-            
-            // For now, show a success message
-            alert('Merci pour votre inscription ! Vous allez recevoir un email de confirmation avec les détails pour commencer votre essai gratuit.');
-            
-            // Reset form
-            this.reset();
+            observer.observe(element);
         });
-
-        // Add animation on scroll
-        function animateOnScroll() {
-            const elements = document.querySelectorAll('.step, .pricing-card, .testimonial, .stat-item');
-            
-            elements.forEach(element => {
-                const elementTop = element.getBoundingClientRect().top;
-                const elementVisible = 150;
-                
-                if (elementTop < window.innerHeight - elementVisible) {
-                    element.style.opacity = '1';
-                    element.style.transform = 'translateY(0)';
-                }
-            });
-        }
-
-        // Initialize animations
-        document.addEventListener('DOMContentLoaded', function() {
-            const elements = document.querySelectorAll('.step, .pricing-card, .testimonial, .stat-item');
-            elements.forEach(element => {
-                element.style.opacity = '0';
-                element.style.transform = 'translateY(30px)';
-                element.style.transition = 'opacity 0.6s ease, transform 0.6s ease';
-            });
-        });
-
-        window.addEventListener('scroll', animateOnScroll);
-        window.addEventListener('load', animateOnScroll);
     </script>
 </body>
 </html>
