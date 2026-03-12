@@ -1,0 +1,65 @@
+[build]
+  publish = "."
+
+[functions]
+  directory = "netlify/functions"
+
+[[redirects]]
+  from = "/health"
+  to = "/.netlify/functions/health"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/app"
+  to = "/.netlify/functions/app-proxy"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/app/*"
+  to = "/.netlify/functions/app-proxy?path=:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/api-proxy?path=:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/docs"
+  to = "/.netlify/functions/docs-proxy"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/docs/*"
+  to = "/.netlify/functions/docs-proxy?path=:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/openapi.json"
+  to = "/.netlify/functions/openapi-proxy"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/webhooks/whatsapp/inbound"
+  to = "/.netlify/functions/twilio-whatsapp-inbound"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/webhooks/sms/inbound"
+  to = "/.netlify/functions/twilio-sms-inbound"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/webhooks/twilio/status"
+  to = "/.netlify/functions/twilio-status"
+  status = 200
+  force = true
