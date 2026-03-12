@@ -1,0 +1,13 @@
+# Local Netlify folder
+.netlify
+
+# Local env / tokens
+backend/.env
+backend/.netlify.env
+backend/.netlify_token.env
+.twilio_auth.env
+
+# Local databases / caches
+backend/*.db
+backend/__pycache__/
+backend/*.pyc
