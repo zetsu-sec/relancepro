@@ -411,8 +411,8 @@ async def extract_devis_info_openai(image_bytes: bytes, mime_type: str = 'image/
             {
                 "role": "system",
                 "content": (
-                    "Tu extrais les informations utiles d'un devis photo/PDF pour un service de relance artisan. "
-                    "Réponds uniquement en JSON valide selon le schéma demandé. "
+                    "Vous extrayez les informations utiles d'un devis photo/PDF pour un service de relance artisan. "
+                    "Répondez uniquement en JSON valide selon le schéma demandé. "
                     "Si un champ est absent, mets null. Normalise le téléphone français si possible. "
                     "description doit être un résumé très court du chantier/devis. raw doit contenir le texte utile lu."
                 ),
@@ -495,8 +495,8 @@ def compose_intake_summary(intake: sqlite3.Row, sender_phone: str) -> str:
         f"- Téléphone: {intake['client_phone'] or 'non détecté'}\n"
         f"- Montant: {fmt_eur(intake['amount'])}\n"
         f"- Description: {intake['description'] or 'non détectée'}\n\n"
-        f"Réponds OK pour lancer les relances depuis {sender_phone}.\n"
-        "Tu peux aussi corriger avec: NOM=..., TEL=..., MONTANT=..., DESC=...\n"
+        f"Veuillez répondre OK pour lancer les relances depuis {sender_phone}.\n"
+        "Vous pouvez aussi corriger avec: NOM=..., TEL=..., MONTANT=..., DESC=...\n"
         "Ou répondre CANCEL pour annuler."
     )
 
@@ -1478,7 +1478,7 @@ async def whatsapp_inbound_webhook(request: Request):
             conn.execute("UPDATE intake_sessions SET status = 'cancelled' WHERE id = ?", (pending["id"],))
             conn.commit()
             conn.close()
-            send_whatsapp(from_number, "Intake annulé. Envoie un nouveau devis quand tu veux.", sender["phone_e164"])
+            send_whatsapp(from_number, "Traitement annulé. Vous pouvez envoyer un nouveau devis quand vous le souhaitez.", sender["phone_e164"])
             return empty_twiml_response()
 
         conn = get_db()
@@ -1489,7 +1489,7 @@ async def whatsapp_inbound_webhook(request: Request):
 
     send_whatsapp(
         from_number,
-        "Envoie une photo ou un PDF du devis sur ce numéro. Après analyse, je te demanderai simplement de répondre OK pour lancer les relances.",
+        "Veuillez envoyer une photo ou un PDF du devis sur ce numéro. Après analyse, je vous demanderai simplement de répondre OK pour lancer les relances.",
         sender["phone_e164"],
     )
     return empty_twiml_response()
