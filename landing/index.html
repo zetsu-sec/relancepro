@@ -1025,7 +1025,7 @@
                 <a href="#tarifs">Tarifs</a>
                 <a href="#faq">FAQ</a>
             </nav>
-            <a href="#demo" class="btn btn-secondary nav-cta"><span class="nav-cta-long">Recevoir la présentation</span><span class="nav-cta-short">Présentation</span></a>
+            <a href="#activer" class="btn btn-primary nav-cta"><span class="nav-cta-long">Activer RelancePro</span><span class="nav-cta-short">Activer</span></a>
         </div>
     </header>
 
@@ -1041,7 +1041,7 @@
                         Si le client répond, vous êtes notifié pour reprendre la main.
                     </p>
                     <div class="btn-group">
-                        <a href="#demo" class="btn btn-primary">Recevoir la présentation</a>
+                        <a href="#activer" class="btn btn-primary">Activer RelancePro — 49€/mois</a>
                         <a href="#solution" class="btn btn-secondary">Voir les 3 étapes</a>
                     </div>
                     <p class="hero-cta-note">Pas d’application à installer. Pas de CRM à remplir. Pas de SMS envoyé sans votre validation.</p>
@@ -1255,7 +1255,7 @@
                             <li>Suivi simple des réponses client</li>
                             <li>Mise en route accompagnée</li>
                         </ul>
-                        <a href="#demo" class="btn btn-secondary">Recevoir la présentation</a>
+                        <a href="#activer" class="btn btn-primary">Activer le plan Solo</a>
                     </article>
 
                     <article class="card pricing-card featured reveal">
@@ -1272,72 +1272,76 @@
                             <li>Priorisation des dossiers à reprendre</li>
                             <li>Accompagnement de mise en place</li>
                         </ul>
-                        <a href="#demo" class="btn btn-primary">Recevoir la présentation</a>
+                        <a href="#demo" class="btn btn-secondary">Nous contacter pour le plan Pro</a>
                     </article>
                 </div>
             </div>
         </section>
 
-        <section id="demo" class="section-tight lead-section">
+        <section id="activer" class="section-tight lead-section">
             <div class="container lead-grid">
                 <div class="lead-copy reveal">
-                    <span class="eyebrow">Recevoir la présentation</span>
-                    <h2 style="margin-top:18px; margin-bottom:18px; font-size:clamp(2rem, 4vw, 3.2rem); line-height:1.08; letter-spacing:-0.04em;">Laissez votre email. On vous envoie le fonctionnement, les étapes et la mise en route.</h2>
+                    <span class="eyebrow">Activer votre suivi de devis</span>
+                    <h2 style="margin-top:18px; margin-bottom:18px; font-size:clamp(2rem, 4vw, 3.2rem); line-height:1.08; letter-spacing:-0.04em;">Remplissez le formulaire. Vous êtes opérationnel en quelques minutes.</h2>
                     <p>
-                        Vous recevez une présentation claire : à qui s’adresse RelancePro, comment fonctionne le numéro WhatsApp dédié,
-                        ce qui se passe après votre OK et comment démarrer sans changer vos habitudes.
+                        Après paiement, vous recevez votre numéro WhatsApp dédié et un email d’activation avec les étapes pour envoyer votre premier devis.
                     </p>
                     <div class="check-list" style="margin-top:24px;">
-                        <div class="check-item"><span class="check-mark">•</span><span>Le parcours en 3 étapes, noir sur blanc</span></div>
-                        <div class="check-item"><span class="check-mark">•</span><span>Réponse par email, pas d’appel surprise</span></div>
-                        <div class="check-item"><span class="check-mark">•</span><span>Mise en place simple, cadrée et pensée terrain</span></div>
+                        <div class="check-item"><span class="check-mark">•</span><span>49€/mois — un devis récupéré et c’est rentabilisé</span></div>
+                        <div class="check-item"><span class="check-mark">•</span><span>Numéro WhatsApp dédié attribué après activation</span></div>
+                        <div class="check-item"><span class="check-mark">•</span><span>Mise en place simple, email d’onboarding clair</span></div>
                     </div>
                 </div>
 
                 <div class="lead-card reveal">
-                    <p class="lead-intro">Formulaire court : on vous envoie la présentation par email et on voit ensuite si RelancePro colle à votre volume de devis.</p>
-                    <form id="lead-form" name="relancepro-demo" method="POST">
+                    <p class="lead-intro">Vos coordonnées pour activer le service. Le paiement se fait sur la page suivante (Stripe, sécurisé).</p>
+                    <form id="activation-form" name="relancepro-activation" method="POST">
                         <div class="form-grid">
-                            <div class="field full">
-                                <label for="email">Email</label>
-                                <input id="email" name="email" type="email" autocomplete="email" placeholder="vous@entreprise.fr" required>
+                            <div class="field">
+                                <label for="act-name">Nom</label>
+                                <input id="act-name" name="name" type="text" autocomplete="name" placeholder="Jean Dupont" required>
                             </div>
                             <div class="field">
-                                <label for="name">Nom</label>
-                                <input id="name" name="name" type="text" autocomplete="name" placeholder="Jean Dupont" required>
-                            </div>
-                            <div class="field">
-                                <label for="company">Entreprise</label>
-                                <input id="company" name="company" type="text" autocomplete="organization" placeholder="Dupont Plomberie" required>
-                            </div>
-                            <div class="field">
-                                <label for="phone">Téléphone</label>
-                                <input id="phone" name="phone" type="tel" autocomplete="tel" placeholder="06 12 34 56 78">
-                            </div>
-                            <div class="field">
-                                <label for="metier">Métier</label>
-                                <input id="metier" name="metier" type="text" placeholder="Plomberie, électricité, peinture...">
+                                <label for="act-company">Entreprise</label>
+                                <input id="act-company" name="company" type="text" autocomplete="organization" placeholder="Dupont Plomberie">
                             </div>
                             <div class="field full">
-                                <label for="volume">Volume de devis / mois</label>
-                                <select id="volume" name="volume" required>
-                                    <option value="">Sélectionnez</option>
-                                    <option>1 à 10</option>
-                                    <option>11 à 30</option>
-                                    <option>31 à 75</option>
-                                    <option>75+</option>
+                                <label for="act-email">Email</label>
+                                <input id="act-email" name="email" type="email" autocomplete="email" placeholder="vous@entreprise.fr" required>
+                            </div>
+                            <div class="field">
+                                <label for="act-phone">Téléphone / WhatsApp</label>
+                                <input id="act-phone" name="phone" type="tel" autocomplete="tel" placeholder="06 12 34 56 78">
+                            </div>
+                            <div class="field">
+                                <label for="act-frequency">Fréquence de relance</label>
+                                <select id="act-frequency" name="reminder_frequency">
+                                    <option value="standard">Standard (J+2, J+7, J+14)</option>
+                                    <option value="rapide">Rapide (J+1, J+3, J+7)</option>
+                                    <option value="espacee">Espacée (J+3, J+10, J+21)</option>
                                 </select>
                             </div>
                             <div class="field full">
-                                <label for="message">Contexte (optionnel)</label>
-                                <textarea id="message" name="message" placeholder="Ex: on envoie 20 devis/mois, besoin d’un système simple sans CRM."></textarea>
-                            </div>
-                            <div class="field full">
-                                <button type="submit" class="btn btn-primary" style="width:100%;">Recevoir la présentation</button>
-                                <p id="lead-form-status" class="form-note">Réponse par email, sans spam et sans appel non demandé.</p>
+                                <button type="submit" class="btn btn-primary" style="width:100%;">Activer RelancePro — 49€/mois</button>
+                                <p id="activation-form-status" class="form-note">Paiement sécurisé via Stripe. Résiliable à tout moment.</p>
                             </div>
                         </div>
                     </form>
+                </div>
+            </div>
+        </section>
+
+        <section id="demo" class="section-tight" style="padding-top:0;">
+            <div class="container" style="max-width:680px;">
+                <div class="card reveal" style="text-align:center; padding:32px;">
+                    <h3 style="margin-bottom:12px;">Pas encore prêt à activer ?</h3>
+                    <p style="color:var(--text-soft); margin-bottom:18px;">Laissez votre email, on vous envoie une présentation claire du fonctionnement.</p>
+                    <form id="lead-form" name="relancepro-demo" method="POST" style="display:flex; gap:12px; flex-wrap:wrap; justify-content:center;">
+                        <input name="email" type="email" placeholder="vous@entreprise.fr" required style="flex:1; min-width:220px;">
+                        <input name="name" type="text" placeholder="Votre nom" required style="flex:1; min-width:160px;">
+                        <button type="submit" class="btn btn-secondary" style="white-space:nowrap;">Recevoir la présentation</button>
+                    </form>
+                    <p id="lead-form-status" class="form-note">Réponse par email, sans spam et sans appel non demandé.</p>
                 </div>
             </div>
         </section>
@@ -1392,7 +1396,7 @@
                 <div class="footer-col">
                     <h4>Informations</h4>
                     <div class="footer-links">
-                        <a href="#demo">Recevoir la présentation</a>
+                        <a href="#activer">Activer RelancePro</a>
                         <a href="#faq">Questions fréquentes</a>
                         <a href="#legal">Mentions légales</a>
                         <a href="#privacy">Politique de confidentialité</a>
@@ -1460,7 +1464,7 @@
         </div>
     </section>
 
-    <a href="#demo" class="mobile-sticky-cta">Recevoir la présentation</a>
+    <a href="#activer" class="mobile-sticky-cta">Activer RelancePro — 49€/mois</a>
 
     <script>
         const observer = new IntersectionObserver((entries) => {
@@ -1479,6 +1483,48 @@
             observer.observe(element);
         });
 
+        // --- Activation form (Stripe checkout) ---
+        const activationForm = document.getElementById('activation-form');
+        const activationStatus = document.getElementById('activation-form-status');
+
+        if (activationForm && activationStatus) {
+            activationForm.addEventListener('submit', async (event) => {
+                event.preventDefault();
+                const submitButton = activationForm.querySelector('button[type="submit"]');
+                const payload = Object.fromEntries(new FormData(activationForm).entries());
+
+                activationStatus.textContent = 'Redirection vers le paiement...';
+                if (submitButton) submitButton.disabled = true;
+
+                try {
+                    const response = await fetch('/.netlify/functions/api-proxy?path=create-checkout-session', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload),
+                    });
+
+                    const result = await response.json();
+
+                    if (!response.ok || result.status === 'error') {
+                        activationStatus.textContent = result.message || 'Erreur lors de la création du paiement. Réessayez ou contactez-nous.';
+                        return;
+                    }
+
+                    if (result.checkout_url) {
+                        window.location.href = result.checkout_url;
+                    } else {
+                        activationStatus.textContent = 'Erreur inattendue. Contactez-nous par email.';
+                    }
+                } catch (error) {
+                    console.error(error);
+                    activationStatus.textContent = 'Erreur réseau. Vérifiez votre connexion et réessayez.';
+                } finally {
+                    if (submitButton) submitButton.disabled = false;
+                }
+            });
+        }
+
+        // --- Lead form (secondary, presentation request) ---
         const leadForm = document.getElementById('lead-form');
         const leadFormStatus = document.getElementById('lead-form-status');
 
@@ -1503,10 +1549,10 @@
                     }
 
                     leadForm.reset();
-                    leadFormStatus.textContent = 'Bien reçu. Votre demande est enregistrée et on vous recontacte par email.';
+                    leadFormStatus.textContent = 'Bien reçu. On vous envoie la présentation par email.';
                 } catch (error) {
                     console.error(error);
-                    leadFormStatus.textContent = 'Erreur côté formulaire. Réessayez dans quelques minutes ou contactez-nous directement par email.';
+                    leadFormStatus.textContent = 'Erreur côté formulaire. Réessayez ou contactez-nous par email.';
                 } finally {
                     if (submitButton) submitButton.disabled = false;
                 }

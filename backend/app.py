@@ -1,6 +1,9 @@
 import base64
 import binascii
+import hashlib
+import hmac
 import html
+import json
 import logging
 import os
 import re
@@ -38,12 +41,16 @@ ADMIN_USERNAME = os.getenv("RELANCEPRO_ADMIN_USERNAME", "")
 ADMIN_PASSWORD = os.getenv("RELANCEPRO_ADMIN_PASSWORD", "")
 GMAIL_ADDRESS = os.getenv("GMAIL_ADDRESS", "")
 GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD", "")
+STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "")
+STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "")
+STRIPE_PRICE_ID = os.getenv("STRIPE_PRICE_ID", "")
+PUBLIC_SITE_URL = os.getenv("PUBLIC_SITE_URL", "https://relancepro.app")
 APP_TITLE = "RelancePro"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("relancepro")
 
-app = FastAPI(title=APP_TITLE, version="0.4.0")
+app = FastAPI(title=APP_TITLE, version="0.5.0")
 scheduler = BackgroundScheduler(timezone="UTC")
 
 ADMIN_PROTECTED_PREFIXES = ("/app", "/api/artisans")
@@ -159,6 +166,138 @@ https://relancepro.app
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context()) as smtp:
         smtp.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD.replace(" ", ""))
         smtp.send_message(message)
+
+
+def send_onboarding_email(recipient_email: str, recipient_name: str = "", assigned_phone: str = "") -> None:
+    if not GMAIL_ADDRESS or not GMAIL_APP_PASSWORD:
+        raise RuntimeError("Gmail delivery is not configured")
+    if not recipient_email:
+        raise RuntimeError("Missing recipient email")
+
+    display_name = (recipient_name or "").strip() or "Bonjour"
+    phone_line = f"Votre numéro RelancePro dédié : {assigned_phone}" if assigned_phone else "Un numéro RelancePro vous sera attribué sous peu."
+    message = EmailMessage()
+    message["From"] = f"RelancePro <{GMAIL_ADDRESS}>"
+    message["To"] = recipient_email.strip()
+    message["Subject"] = "RelancePro — votre compte est activé"
+    message.set_content(
+        f"""{display_name},
+
+Votre abonnement RelancePro est bien activé. Voici comment démarrer.
+
+{phone_line}
+
+Comment ça marche :
+1. Envoyez votre devis (photo ou PDF) sur votre numéro WhatsApp dédié
+2. Vous recevez un résumé clair du devis à valider
+3. Répondez OK — les relances SMS partent automatiquement
+4. Si le client répond, vous êtes notifié
+
+Conseils pour bien démarrer :
+- Enregistrez votre numéro RelancePro dans vos contacts
+- Envoyez un premier devis de test pour voir le parcours
+- La fréquence de relance est réglée selon votre choix à l'inscription
+
+Si vous avez une question, répondez simplement à ce mail.
+
+À bientôt,
+RelancePro
+https://relancepro.app
+"""
+    )
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context()) as smtp:
+        smtp.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD.replace(" ", ""))
+        smtp.send_message(message)
+
+
+def assign_phone_from_pool(customer_id: int) -> Optional[str]:
+    """Assign an available phone number from the pool to a customer. Returns the phone or None."""
+    conn = get_db()
+    try:
+        row = conn.execute(
+            "SELECT id, phone_e164 FROM phone_pool WHERE assigned_to_customer_id IS NULL ORDER BY id LIMIT 1"
+        ).fetchone()
+        if not row:
+            return None
+        conn.execute("UPDATE phone_pool SET assigned_to_customer_id = ? WHERE id = ?", (customer_id, row["id"]))
+        conn.execute("UPDATE customers SET assigned_phone = ? WHERE id = ?", (row["phone_e164"], customer_id))
+        conn.commit()
+        return row["phone_e164"]
+    finally:
+        conn.close()
+
+
+def activate_customer(customer_id: int) -> dict:
+    """Activate a customer after successful payment: assign phone, create artisan, send onboarding email."""
+    conn = get_db()
+    try:
+        cust = conn.execute("SELECT * FROM customers WHERE id = ?", (customer_id,)).fetchone()
+        if not cust:
+            return {"error": "customer_not_found"}
+        if cust["status"] == "active":
+            return {"status": "already_active", "customer_id": customer_id}
+
+        conn.execute(
+            "UPDATE customers SET status = 'active', activated_at = ? WHERE id = ?",
+            (dt_to_db(utcnow()), customer_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    assigned_phone = assign_phone_from_pool(customer_id)
+
+    # Create matching artisan record for the existing quote/relance flow
+    conn = get_db()
+    try:
+        cursor = conn.execute(
+            "INSERT INTO artisans (name, business_name, phone, whatsapp_phone, email, plan) VALUES (?, ?, ?, ?, ?, 'solo')",
+            (cust["name"], cust["company"] or "", cust["phone"] or "", cust["phone"] or "", cust["email"]),
+        )
+        artisan_id = cursor.lastrowid
+        conn.execute("UPDATE customers SET artisan_id = ? WHERE id = ?", (artisan_id, customer_id))
+
+        if assigned_phone:
+            conn.execute(
+                "INSERT INTO sender_numbers (artisan_id, phone_e164, label) VALUES (?, ?, 'Numéro RelancePro')",
+                (artisan_id, assigned_phone),
+            )
+
+        conn.commit()
+    finally:
+        conn.close()
+
+    try:
+        send_onboarding_email(
+            recipient_email=cust["email"],
+            recipient_name=cust["name"],
+            assigned_phone=assigned_phone or "",
+        )
+    except Exception:
+        log.exception("Onboarding email failed for customer_id=%s", customer_id)
+
+    return {"status": "activated", "customer_id": customer_id, "assigned_phone": assigned_phone}
+
+
+def verify_stripe_signature(payload: bytes, sig_header: str) -> Optional[dict]:
+    """Verify Stripe webhook signature and return parsed event, or None if invalid."""
+    if not STRIPE_WEBHOOK_SECRET:
+        log.warning("STRIPE_WEBHOOK_SECRET not set — cannot verify webhook")
+        return None
+    elements = {}
+    for item in sig_header.split(","):
+        key, _, value = item.strip().partition("=")
+        elements.setdefault(key, []).append(value)
+    timestamp = elements.get("t", [None])[0]
+    signatures = elements.get("v1", [])
+    if not timestamp or not signatures:
+        return None
+    signed_payload = f"{timestamp}.".encode() + payload
+    expected = hmac.new(STRIPE_WEBHOOK_SECRET.encode(), signed_payload, hashlib.sha256).hexdigest()
+    if not any(hmac.compare_digest(expected, s) for s in signatures):
+        return None
+    return json.loads(payload)
 
 
 def fmt_eur(amount: Optional[float]) -> str:
@@ -308,6 +447,41 @@ def init_db() -> None:
             volume TEXT,
             message TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS customers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            company TEXT,
+            email TEXT NOT NULL,
+            phone TEXT,
+            reminder_frequency TEXT NOT NULL DEFAULT 'standard',
+            stripe_customer_id TEXT,
+            stripe_subscription_id TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            assigned_phone TEXT,
+            artisan_id INTEGER,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            activated_at TEXT,
+            FOREIGN KEY (artisan_id) REFERENCES artisans(id) ON DELETE SET NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS phone_pool (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            phone_e164 TEXT NOT NULL UNIQUE,
+            label TEXT,
+            whatsapp_enabled INTEGER NOT NULL DEFAULT 1,
+            sms_enabled INTEGER NOT NULL DEFAULT 1,
+            assigned_to_customer_id INTEGER,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (assigned_to_customer_id) REFERENCES customers(id) ON DELETE SET NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS stripe_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id TEXT NOT NULL UNIQUE,
+            event_type TEXT NOT NULL,
+            processed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
 
         CREATE INDEX IF NOT EXISTS idx_clients_artisan_phone ON clients(artisan_id, phone_e164);
@@ -1839,6 +2013,148 @@ async def whatsapp_inbound_webhook(request: Request):
         sender["phone_e164"],
     )
     return empty_twiml_response(validation_state)
+
+
+# --- Stripe / Payment endpoints ---
+
+
+class CheckoutRequest(BaseModel):
+    name: str = Field(..., min_length=2)
+    company: str = ""
+    email: str = Field(..., min_length=5)
+    phone: str = ""
+    reminder_frequency: str = "standard"
+
+
+@app.post("/api/create-checkout-session")
+async def create_checkout_session(data: CheckoutRequest):
+    if not STRIPE_SECRET_KEY:
+        return JSONResponse(
+            {"status": "error", "message": "Le paiement n'est pas encore configuré. Contactez-nous par email."},
+            status_code=503,
+        )
+    if not STRIPE_PRICE_ID:
+        return JSONResponse(
+            {"status": "error", "message": "Aucun tarif configuré. Contactez-nous par email."},
+            status_code=503,
+        )
+
+    # Create/update customer record
+    conn = get_db()
+    try:
+        existing = conn.execute("SELECT id FROM customers WHERE email = ? AND status = 'pending'", (data.email,)).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE customers SET name = ?, company = ?, phone = ?, reminder_frequency = ? WHERE id = ?",
+                (data.name, data.company, data.phone, data.reminder_frequency, existing["id"]),
+            )
+            customer_id = existing["id"]
+        else:
+            cursor = conn.execute(
+                "INSERT INTO customers (name, company, email, phone, reminder_frequency) VALUES (?, ?, ?, ?, ?)",
+                (data.name, data.company, data.email, data.phone, data.reminder_frequency),
+            )
+            customer_id = cursor.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Create Stripe Checkout Session via API
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.post(
+                "https://api.stripe.com/v1/checkout/sessions",
+                auth=(STRIPE_SECRET_KEY, ""),
+                data={
+                    "mode": "subscription",
+                    "payment_method_types[0]": "card",
+                    "line_items[0][price]": STRIPE_PRICE_ID,
+                    "line_items[0][quantity]": "1",
+                    "customer_email": data.email,
+                    "client_reference_id": str(customer_id),
+                    "success_url": f"{PUBLIC_SITE_URL}/success.html?session_id={{CHECKOUT_SESSION_ID}}",
+                    "cancel_url": f"{PUBLIC_SITE_URL}/#activer",
+                    "metadata[customer_id]": str(customer_id),
+                    "metadata[name]": data.name,
+                    "metadata[company]": data.company,
+                },
+            )
+        if resp.status_code != 200:
+            log.error("Stripe checkout creation failed: %s %s", resp.status_code, resp.text[:500])
+            return JSONResponse(
+                {"status": "error", "message": "Erreur lors de la création du paiement. Réessayez ou contactez-nous."},
+                status_code=502,
+            )
+        session = resp.json()
+        return JSONResponse({"status": "ok", "checkout_url": session["url"]})
+    except Exception:
+        log.exception("Stripe checkout session creation error")
+        return JSONResponse(
+            {"status": "error", "message": "Erreur de connexion au service de paiement."},
+            status_code=502,
+        )
+
+
+@app.post("/webhooks/stripe")
+async def stripe_webhook(request: Request):
+    payload = await request.body()
+    sig_header = request.headers.get("stripe-signature", "")
+
+    if not STRIPE_WEBHOOK_SECRET:
+        log.warning("Stripe webhook received but STRIPE_WEBHOOK_SECRET not configured — ignoring")
+        return JSONResponse({"status": "ignored", "reason": "webhook_secret_not_configured"})
+
+    event = verify_stripe_signature(payload, sig_header)
+    if event is None:
+        raise HTTPException(status_code=400, detail="Invalid Stripe signature")
+
+    event_id = event.get("id", "")
+    event_type = event.get("type", "")
+
+    # Idempotency: skip already-processed events
+    conn = get_db()
+    try:
+        already = conn.execute("SELECT id FROM stripe_events WHERE event_id = ?", (event_id,)).fetchone()
+        if already:
+            conn.close()
+            return JSONResponse({"status": "ok", "message": "already_processed"})
+        conn.execute(
+            "INSERT INTO stripe_events (event_id, event_type) VALUES (?, ?)",
+            (event_id, event_type),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    if event_type == "checkout.session.completed":
+        session_data = event.get("data", {}).get("object", {})
+        customer_id_str = session_data.get("client_reference_id") or session_data.get("metadata", {}).get("customer_id")
+        stripe_customer_id = session_data.get("customer", "")
+        stripe_subscription_id = session_data.get("subscription", "")
+
+        if customer_id_str:
+            try:
+                cid = int(customer_id_str)
+            except (ValueError, TypeError):
+                log.error("Invalid customer_id in Stripe session: %s", customer_id_str)
+                return JSONResponse({"status": "ok", "message": "invalid_customer_id"})
+
+            conn = get_db()
+            try:
+                conn.execute(
+                    "UPDATE customers SET stripe_customer_id = ?, stripe_subscription_id = ? WHERE id = ?",
+                    (stripe_customer_id, stripe_subscription_id, cid),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            result = activate_customer(cid)
+            log.info("Customer activation result: %s", result)
+        else:
+            log.warning("checkout.session.completed without client_reference_id: %s", event_id)
+
+    return JSONResponse({"status": "ok"})
 
 
 @app.get("/health")

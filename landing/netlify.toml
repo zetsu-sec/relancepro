@@ -63,3 +63,9 @@
   to = "/.netlify/functions/twilio-status"
   status = 200
   force = true
+
+[[redirects]]
+  from = "/webhooks/stripe"
+  to = "/.netlify/functions/stripe-webhook"
+  status = 200
+  force = true
