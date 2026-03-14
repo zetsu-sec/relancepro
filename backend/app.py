@@ -1,10 +1,17 @@
+import base64
+import binascii
 import html
 import logging
 import os
 import re
+import secrets
+import smtplib
 import sqlite3
+import ssl
 import tempfile
+import unicodedata
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Optional
 
@@ -12,11 +19,13 @@ import httpx
 from apscheduler.schedulers.background import BackgroundScheduler
 from dotenv import load_dotenv
 from fastapi import FastAPI, Form, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field
+from twilio.request_validator import RequestValidator
 from twilio.rest import Client as TwilioClient
 
 load_dotenv()
+load_dotenv(Path(__file__).resolve().parent.parent / ".gmail-contact.env")
 
 # --- Config ---
 TWILIO_SID = os.getenv("TWILIO_ACCOUNT_SID", "")
@@ -25,13 +34,43 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_VISION_MODEL = os.getenv("OPENAI_VISION_MODEL", "gpt-4.1-mini")
 DB_PATH = Path(os.getenv("RELANCEPRO_DB_PATH", str(Path(__file__).parent / "relancepro.db")))
 DISABLE_SCHEDULER = os.getenv("RELANCEPRO_DISABLE_SCHEDULER", "0") == "1"
+ADMIN_USERNAME = os.getenv("RELANCEPRO_ADMIN_USERNAME", "")
+ADMIN_PASSWORD = os.getenv("RELANCEPRO_ADMIN_PASSWORD", "")
+GMAIL_ADDRESS = os.getenv("GMAIL_ADDRESS", "")
+GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD", "")
 APP_TITLE = "RelancePro"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("relancepro")
 
-app = FastAPI(title=APP_TITLE, version="0.3.0")
+app = FastAPI(title=APP_TITLE, version="0.4.0")
 scheduler = BackgroundScheduler(timezone="UTC")
+
+ADMIN_PROTECTED_PREFIXES = ("/app", "/api/artisans")
+ADMIN_PROTECTED_EXACT_PATHS = {"/", "/docs", "/openapi.json", "/redoc", "/api/process-relances"}
+NEGATIVE_REPLY_PATTERNS = (
+    r"\bpas ok\b",
+    r"\bpas d accord\b",
+    r"\bpas interesse\b",
+    r"\bplus interesse\b",
+    r"\bpas pour le moment\b",
+    r"\bpas maintenant\b",
+    r"\bne .* pas\b",
+    r"\bnon\b",
+    r"\bannul(?:e|er|ee|ees)?\b",
+    r"\bstop\b",
+    r"\brefus(?:e|er)?\b",
+)
+POSITIVE_REPLY_PATTERNS = (
+    r"\boui\b",
+    r"\bok\b",
+    r"\bd accord\b",
+    r"\binteresse\b",
+    r"\bconfirme(?:r)?\b",
+    r"\bgo\b",
+    r"\brendez vous\b",
+    r"\brdv\b",
+)
 
 
 # --- Helpers ---
@@ -45,6 +84,13 @@ def dt_to_db(value: datetime) -> str:
 
 def q(value: Optional[str]) -> str:
     return html.escape(value or "")
+
+
+def normalize_text(value: str) -> str:
+    text = unicodedata.normalize("NFKD", value or "").encode("ascii", "ignore").decode("ascii")
+    text = text.lower().replace("'", " ").replace("’", " ")
+    text = re.sub(r"[^a-z0-9+]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def normalize_phone(raw: str, default_country: str = "FR") -> str:
@@ -66,6 +112,53 @@ def normalize_phone(raw: str, default_country: str = "FR") -> str:
     if len(digits) >= 8:
         return "+" + digits
     return digits
+
+
+def send_lead_presentation_email(recipient_email: str, recipient_name: str = "") -> None:
+    if not GMAIL_ADDRESS or not GMAIL_APP_PASSWORD:
+        raise RuntimeError("Gmail delivery is not configured")
+    if not recipient_email:
+        raise RuntimeError("Missing recipient email")
+
+    display_name = (recipient_name or "").strip() or "Bonjour"
+    message = EmailMessage()
+    message["From"] = f"RelancePro <{GMAIL_ADDRESS}>"
+    message["To"] = recipient_email.strip()
+    message["Subject"] = "RelancePro — présentation et fonctionnement"
+    message.set_content(
+        f"""{display_name},
+
+Merci pour votre intérêt pour RelancePro.
+
+RelancePro aide les artisans à suivre leurs devis sans CRM :
+- vous envoyez le devis sur WhatsApp
+- vous recevez un résumé clair
+- vous répondez OK
+- les SMS partent automatiquement
+- si le client répond, vous êtes notifié
+
+Pour qui :
+- artisans et petites équipes qui envoient déjà des devis
+- besoin de relancer proprement sans ajouter un outil lourd
+
+Tarifs actuels :
+- Solo : 49€/mois
+- Pro : 79€/mois
+
+Si vous voulez tester ou voir si le flow colle à votre activité, répondez simplement à ce mail avec :
+- votre métier
+- votre volume de devis mensuel
+- et si vous préférez un test WhatsApp ou une présentation écrite
+
+À bientôt,
+RelancePro
+https://relancepro.app
+"""
+    )
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context()) as smtp:
+        smtp.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD.replace(" ", ""))
+        smtp.send_message(message)
 
 
 def fmt_eur(amount: Optional[float]) -> str:
@@ -230,6 +323,9 @@ def init_db() -> None:
     ensure_column(conn, 'sender_numbers', 'whatsapp_enabled', 'whatsapp_enabled INTEGER NOT NULL DEFAULT 1')
     ensure_column(conn, 'sender_numbers', 'sms_enabled', 'sms_enabled INTEGER NOT NULL DEFAULT 1')
     ensure_column(conn, 'messages', 'channel', "channel TEXT NOT NULL DEFAULT 'sms'")
+    ensure_column(conn, 'leads', 'email_status', "email_status TEXT NOT NULL DEFAULT 'pending'")
+    ensure_column(conn, 'leads', 'email_sent_at', 'email_sent_at TEXT')
+    ensure_column(conn, 'leads', 'email_error', 'email_error TEXT')
 
     artisan_columns = {row['name'] for row in conn.execute("PRAGMA table_info(artisans)").fetchall()}
     if 'whatsapp' in artisan_columns:
@@ -254,9 +350,6 @@ RELANCE_DELAYS = {
     4: timedelta(days=21),
 }
 
-POSITIVE_WORDS = ["oui", "ok", "d'accord", "interesse", "intéressé", "confirme", "go", "rendez", "rdv"]
-NEGATIVE_WORDS = ["non", "annule", "annulé", "stop", "pas interesse", "pas intéressé"]
-
 
 class ArtisanCreate(BaseModel):
     name: str = Field(..., min_length=2)
@@ -280,6 +373,76 @@ class QuoteCreate(BaseModel):
     description: Optional[str] = ""
     sender_number_id: Optional[int] = None
     source: Optional[str] = "manual"
+
+
+def is_admin_auth_configured() -> bool:
+    return bool(ADMIN_USERNAME and ADMIN_PASSWORD)
+
+
+def is_admin_protected_path(path: str) -> bool:
+    if path in ADMIN_PROTECTED_EXACT_PATHS:
+        return True
+    return any(path.startswith(prefix) for prefix in ADMIN_PROTECTED_PREFIXES)
+
+
+def parse_basic_auth_header(authorization_header: str) -> tuple[str, str] | None:
+    if not authorization_header:
+        return None
+    scheme, _, credentials = authorization_header.partition(" ")
+    if scheme.lower() != "basic" or not credentials:
+        return None
+    try:
+        decoded = base64.b64decode(credentials).decode("utf-8")
+    except (ValueError, UnicodeDecodeError, binascii.Error):
+        return None
+    username, separator, password = decoded.partition(":")
+    if not separator:
+        return None
+    return username, password
+
+
+def is_admin_authenticated(request: Request) -> bool:
+    creds = parse_basic_auth_header(request.headers.get("Authorization", ""))
+    if not creds:
+        return False
+    username, password = creds
+    return secrets.compare_digest(username, ADMIN_USERNAME) and secrets.compare_digest(password, ADMIN_PASSWORD)
+
+
+def admin_unauthorized_response(path: str, detail: str, status_code: int) -> Response:
+    headers = {"WWW-Authenticate": 'Basic realm="RelancePro Admin"'}
+    if path.startswith("/api/"):
+        return JSONResponse({"detail": detail}, status_code=status_code, headers=headers)
+    return PlainTextResponse(detail, status_code=status_code, headers=headers)
+
+
+def twilio_validation_headers(validation_state: str) -> dict[str, str]:
+    return {"X-RelancePro-Twilio-Validation": validation_state}
+
+
+async def validate_twilio_webhook(request: Request) -> tuple[dict[str, str], str]:
+    form = await request.form()
+    form_data = {key: form.get(key, "") for key in form.keys()}
+    if not TWILIO_AUTH:
+        return form_data, "skipped-no-auth-token"
+
+    signature = request.headers.get("X-Twilio-Signature", "")
+    if not signature:
+        raise HTTPException(403, "Missing Twilio signature")
+
+    public_url = str(request.url)
+    forwarded_proto = request.headers.get("x-forwarded-proto")
+    forwarded_host = request.headers.get("x-forwarded-host")
+    if forwarded_proto and forwarded_host:
+        public_url = f"{forwarded_proto}://{forwarded_host}{request.url.path}"
+        if request.url.query:
+            public_url = f"{public_url}?{request.url.query}"
+
+    validator = RequestValidator(TWILIO_AUTH)
+    if not validator.validate(public_url, form_data, signature):
+        raise HTTPException(403, "Invalid Twilio signature")
+
+    return form_data, "validated"
 
 
 def extract_devis_info(text: str) -> dict:
@@ -389,8 +552,8 @@ async def extract_devis_info_openai(image_bytes: bytes, mime_type: str = 'image/
     if not OPENAI_API_KEY:
         return {"client_name": None, "client_phone": None, "amount": None, "description": None, "raw": "", "confidence": None}
 
-    import base64
-    data_url = f"data:{mime_type};base64," + base64.b64encode(image_bytes).decode("utf-8")
+    import base64 as image_base64
+    data_url = f"data:{mime_type};base64," + image_base64.b64encode(image_bytes).decode("utf-8")
     schema = {
         "type": "object",
         "properties": {
@@ -501,8 +664,12 @@ def compose_intake_summary(intake: sqlite3.Row, sender_phone: str) -> str:
     )
 
 
-def empty_twiml_response() -> Response:
-    return Response(content='<?xml version="1.0" encoding="UTF-8"?><Response></Response>', media_type='text/xml')
+def empty_twiml_response(validation_state: str = "not-applicable") -> Response:
+    return Response(
+        content='<?xml version="1.0" encoding="UTF-8"?><Response></Response>',
+        media_type='text/xml',
+        headers=twilio_validation_headers(validation_state),
+    )
 
 
 def record_message(conn: sqlite3.Connection, conversation_id: int, direction: str, channel: str, from_number: str, to_number: str,
@@ -661,12 +828,46 @@ def create_quote(conn: sqlite3.Connection, artisan_id: int, payload: QuoteCreate
 
 
 def classify_reply(body: str) -> str:
-    text = body.lower().strip()
-    if any(word in text for word in POSITIVE_WORDS):
-        return "positive"
-    if any(word in text for word in NEGATIVE_WORDS):
+    text = normalize_text(body)
+    if not text:
+        return "neutral"
+    if any(re.search(pattern, text) for pattern in NEGATIVE_REPLY_PATTERNS):
         return "negative"
+    if any(re.search(pattern, text) for pattern in POSITIVE_REPLY_PATTERNS):
+        return "positive"
     return "neutral"
+
+
+def notify_artisan_reply(conversation: sqlite3.Row, inbound_body: str, reply_type: str, quote_status: str) -> None:
+    artisan_target = normalize_phone(conversation["artisan_whatsapp_phone"] or conversation["artisan_phone"] or "")
+    if not artisan_target:
+        log.warning("No artisan contact available for reply notification on quote %s", conversation["quote_id"])
+        return
+
+    reply_labels = {
+        "positive": "positive",
+        "negative": "négative",
+        "neutral": "à traiter",
+    }
+    status_labels = {
+        "converted": "à reprendre vite (chaud)",
+        "lost": "a priori perdu",
+        "replied": "a répondu",
+    }
+
+    message = (
+        f"Réponse client reçue sur le devis #{conversation['quote_id']}\n"
+        f"Client: {conversation['client_name'] or conversation['client_phone']}\n"
+        f"Type: {reply_labels.get(reply_type, 'à traiter')}\n"
+        f"Statut: {status_labels.get(quote_status, quote_status)}\n"
+        f"Message: {inbound_body.strip() or '—'}"
+    )
+
+    ok, _, _ = send_whatsapp(artisan_target, message, conversation["sender_phone"])
+    if ok:
+        return
+
+    send_sms(artisan_target, message, conversation["sender_phone"])
 
 
 def handle_inbound_sms_reply(from_number: str, to_number: str, body: str, message_sid: Optional[str] = None) -> dict:
@@ -677,7 +878,7 @@ def handle_inbound_sms_reply(from_number: str, to_number: str, body: str, messag
     conversation = conn.execute(
         """
         SELECT c.*, q.id AS quote_id, q.status AS quote_status, cl.name AS client_name, cl.phone_e164 AS client_phone,
-               a.name AS artisan_name, a.phone AS artisan_phone, sn.phone_e164 AS sender_phone
+               a.name AS artisan_name, a.phone AS artisan_phone, a.whatsapp_phone AS artisan_whatsapp_phone, sn.phone_e164 AS sender_phone
         FROM conversations c
         JOIN quotes q ON q.id = c.quote_id
         JOIN clients cl ON cl.id = c.client_id
@@ -716,11 +917,13 @@ def handle_inbound_sms_reply(from_number: str, to_number: str, body: str, messag
         (quote_status, now, conversation["quote_id"]),
     )
     conn.execute(
-        "UPDATE relances SET status = 'cancelled' WHERE conversation_id = ? AND status = 'scheduled'",
+        "UPDATE relances SET status = 'cancelled' WHERE conversation_id = ? AND status IN ('scheduled', 'processing')",
         (conversation["id"],),
     )
     conn.commit()
     conn.close()
+
+    notify_artisan_reply(conversation, body, reply_type, quote_status)
 
     return {
         "matched": True,
@@ -835,7 +1038,36 @@ def process_pending_relances() -> None:
     ).fetchall()
 
     processed = 0
+    skipped_duplicates = 0
     for row in pending:
+        claimed = conn.execute(
+            "UPDATE relances SET status = 'processing', error_message = NULL WHERE id = ? AND status = 'scheduled'",
+            (row["id"],),
+        ).rowcount
+        if not claimed:
+            continue
+
+        duplicate = conn.execute(
+            """
+            SELECT 1
+            FROM messages
+            WHERE conversation_id = ?
+              AND direction = 'outbound'
+              AND channel = 'sms'
+              AND to_number = ?
+              AND body = ?
+            LIMIT 1
+            """,
+            (row["conversation_id"], row["client_phone"], row["message"]),
+        ).fetchone()
+        if duplicate:
+            conn.execute(
+                "UPDATE relances SET status = 'cancelled', error_message = ? WHERE id = ?",
+                ("duplicate_guard: outbound message already recorded", row["id"]),
+            )
+            skipped_duplicates += 1
+            continue
+
         ok, sid, error = send_sms(row["client_phone"], row["message"], row["sender_phone"])
         status = "sent" if ok else "failed"
         sent_at = now if ok else None
@@ -853,8 +1085,8 @@ def process_pending_relances() -> None:
 
     conn.commit()
     conn.close()
-    if processed:
-        log.info("Processed %s relance(s)", processed)
+    if processed or skipped_duplicates:
+        log.info("Processed %s relance(s), skipped %s duplicate(s)", processed, skipped_duplicates)
 
 
 # --- Queries ---
@@ -939,6 +1171,20 @@ def fetch_artisan_dashboard(conn: sqlite3.Connection, artisan_id: int):
     return artisan, sender_numbers, quotes, replies, intakes, stats
 
 
+def fetch_recent_leads(conn: sqlite3.Connection, limit: int = 50):
+    rows = conn.execute(
+        """
+        SELECT *
+        FROM leads
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    total = conn.execute("SELECT COUNT(*) AS total FROM leads").fetchone()["total"]
+    return rows, total
+
+
 # --- UI ---
 def layout(title: str, body: str) -> HTMLResponse:
     content = f"""
@@ -1001,10 +1247,21 @@ def layout(title: str, body: str) -> HTMLResponse:
     return HTMLResponse(content)
 
 
+@app.middleware("http")
+async def admin_auth_middleware(request: Request, call_next):
+    if is_admin_protected_path(request.url.path):
+        if not is_admin_auth_configured():
+            return admin_unauthorized_response(request.url.path, "Admin authentication is not configured", 503)
+        if not is_admin_authenticated(request):
+            return admin_unauthorized_response(request.url.path, "Authentication required", 401)
+    return await call_next(request)
+
+
 @app.get("/", response_class=HTMLResponse)
 async def home():
     conn = get_db()
     artisans = fetch_artisans(conn)
+    leads, total_leads = fetch_recent_leads(conn, limit=8)
     conn.close()
 
     artisan_cards = "".join(
@@ -1022,6 +1279,11 @@ async def home():
         for a in artisans
     ) or "<article class='card'><p class='muted'>Aucun artisan créé pour l’instant.</p></article>"
 
+    lead_rows = "".join(
+        f"<tr><td>{q(lead['name'] or '—')}</td><td>{q(lead['company'] or '—')}</td><td>{q(lead['email'] or '—')}</td><td>{q(lead['volume'] or '—')}</td><td>{q(lead['created_at'] or '—')}</td></tr>"
+        for lead in leads
+    ) or "<tr><td colspan='5' class='small'>Aucun lead capté pour l’instant.</td></tr>"
+
     body = f"""
     <div class='topbar'>
         <div>
@@ -1030,8 +1292,15 @@ async def home():
         </div>
         <div class='actions'>
             <a class='btn btn-secondary' href='/docs'>API docs</a>
+            <a class='btn btn-secondary' href='/app/leads'>Leads ({total_leads})</a>
             <a class='btn btn-primary' href='/app'>Console</a>
         </div>
+    </div>
+
+    <div class='grid grid-3' style='margin-bottom:24px;'>
+        <section class='card'><div class='stat'>{len(artisans)}</div><div class='muted'>Artisans créés</div></section>
+        <section class='card'><div class='stat'>{total_leads}</div><div class='muted'>Leads captés depuis la landing</div></section>
+        <section class='card'><div class='stat'>{sum(a['pending_intakes'] for a in artisans) if artisans else 0}</div><div class='muted'>Devis WhatsApp en attente de OK</div></section>
     </div>
 
     <div class='grid grid-2'>
@@ -1065,6 +1334,19 @@ async def home():
     </div>
 
     <section style='margin-top:24px;'>
+        <div class='topbar' style='margin-bottom:14px;'>
+            <h2 style='margin:0;'>Leads récents</h2>
+            <a class='btn btn-secondary' href='/app/leads'>Voir tous les leads</a>
+        </div>
+        <div class='card'>
+            <table>
+                <thead><tr><th>Nom</th><th>Entreprise</th><th>Email</th><th>Volume</th><th>Créé le</th></tr></thead>
+                <tbody>{lead_rows}</tbody>
+            </table>
+        </div>
+    </section>
+
+    <section style='margin-top:24px;'>
         <h2 style='margin-bottom:14px;'>Artisans</h2>
         <div class='grid grid-2'>
             {artisan_cards}
@@ -1077,6 +1359,47 @@ async def home():
 @app.get("/app", response_class=HTMLResponse)
 async def app_console():
     return await home()
+
+
+@app.get("/app/leads", response_class=HTMLResponse)
+async def leads_dashboard():
+    conn = get_db()
+    leads, total_leads = fetch_recent_leads(conn, limit=200)
+    conn.close()
+
+    lead_rows = "".join(
+        f"""
+        <tr>
+            <td>{q(lead['created_at'] or '—')}</td>
+            <td>{q(lead['name'] or '—')}<br><span class='small'>{q(lead['company'] or '—')}</span></td>
+            <td>{q(lead['email'] or '—')}<br><span class='small'>{q(lead['phone'] or '—')}</span></td>
+            <td>{q(lead['metier'] or '—')}<br><span class='small'>{q(lead['volume'] or '—')}</span></td>
+            <td>{q(lead['message'] or '—')}</td>
+        </tr>
+        """
+        for lead in leads
+    ) or "<tr><td colspan='5' class='small'>Aucun lead capté pour l’instant.</td></tr>"
+
+    body = f"""
+    <div class='topbar'>
+        <div>
+            <div class='brand'>Leads RelancePro</div>
+            <div class='muted'>{total_leads} lead(s) captés depuis la landing.</div>
+        </div>
+        <div class='actions'>
+            <a class='btn btn-secondary' href='/app'>Retour à la console</a>
+            <a class='btn btn-primary' href='/docs'>API docs</a>
+        </div>
+    </div>
+
+    <div class='card'>
+        <table>
+            <thead><tr><th>Créé le</th><th>Contact</th><th>Coordonnées</th><th>Qualification</th><th>Message</th></tr></thead>
+            <tbody>{lead_rows}</tbody>
+        </table>
+    </div>
+    """
+    return layout("RelancePro — Leads", body)
 
 
 @app.get("/app/artisans/{artisan_id}", response_class=HTMLResponse)
@@ -1311,8 +1634,8 @@ async def list_intakes_api(artisan_id: int):
 async def create_lead_api(request: Request):
     data = await request.json()
     conn = get_db()
-    conn.execute(
-        "INSERT INTO leads (name, company, email, phone, metier, volume, message) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    cursor = conn.execute(
+        "INSERT INTO leads (name, company, email, phone, metier, volume, message, email_status) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')",
         (
             data.get("name", ""),
             data.get("company", ""),
@@ -1323,7 +1646,30 @@ async def create_lead_api(request: Request):
             data.get("message", ""),
         ),
     )
+    lead_id = cursor.lastrowid
     conn.commit()
+
+    try:
+        send_lead_presentation_email(
+            recipient_email=data.get("email", ""),
+            recipient_name=data.get("name", ""),
+        )
+        conn.execute(
+            "UPDATE leads SET email_status = 'sent', email_sent_at = ?, email_error = NULL WHERE id = ?",
+            (dt_to_db(utcnow()), lead_id),
+        )
+        conn.commit()
+    except Exception as exc:
+        error_message = str(exc)[:1000]
+        log.exception("Lead email delivery failed for lead_id=%s", lead_id)
+        conn.execute(
+            "UPDATE leads SET email_status = 'error', email_error = ? WHERE id = ?",
+            (error_message, lead_id),
+        )
+        conn.commit()
+        conn.close()
+        return JSONResponse({"status": "error", "message": "email_delivery_failed"}, status_code=502)
+
     conn.close()
     return JSONResponse({"status": "ok"})
 
@@ -1392,31 +1738,31 @@ async def create_quote_form(
 # --- Webhooks ---
 @app.post("/webhooks/sms/inbound")
 async def inbound_sms_webhook(request: Request):
-    form = await request.form()
+    form, validation_state = await validate_twilio_webhook(request)
     handle_inbound_sms_reply(
         from_number=form.get("From", ""),
         to_number=form.get("To", ""),
         body=form.get("Body", ""),
         message_sid=form.get("MessageSid", ""),
     )
-    return empty_twiml_response()
+    return empty_twiml_response(validation_state)
 
 
 @app.post("/webhooks/twilio/status")
 async def twilio_status_webhook(request: Request):
-    form = await request.form()
+    form, validation_state = await validate_twilio_webhook(request)
     sid = form.get("MessageSid", "")
     status = form.get("MessageStatus", "")
     conn = get_db()
     conn.execute("UPDATE messages SET delivery_status = ? WHERE twilio_sid = ?", (status, sid))
     conn.commit()
     conn.close()
-    return JSONResponse({"status": "ok"})
+    return JSONResponse({"status": "ok"}, headers=twilio_validation_headers(validation_state))
 
 
 @app.post("/webhooks/whatsapp/inbound")
 async def whatsapp_inbound_webhook(request: Request):
-    form = await request.form()
+    form, validation_state = await validate_twilio_webhook(request)
     from_number = normalize_phone(form.get("From", ""))
     to_number = normalize_phone(form.get("To", ""), default_country="")
     body = (form.get("Body", "") or "").strip()
@@ -1429,7 +1775,7 @@ async def whatsapp_inbound_webhook(request: Request):
     ).fetchone()
     if not sender:
         conn.close()
-        return empty_twiml_response()
+        return empty_twiml_response(validation_state)
 
     artisan = conn.execute(
         "SELECT * FROM artisans WHERE id = ?",
@@ -1437,12 +1783,12 @@ async def whatsapp_inbound_webhook(request: Request):
     ).fetchone()
     if not artisan:
         conn.close()
-        return empty_twiml_response()
+        return empty_twiml_response(validation_state)
 
     known_from = normalize_phone(artisan["whatsapp_phone"] or artisan["phone"] or "")
     if known_from and from_number != known_from:
         conn.close()
-        return empty_twiml_response()
+        return empty_twiml_response(validation_state)
 
     pending = find_pending_intake(conn, artisan["id"], sender["id"])
     conn.close()
@@ -1451,7 +1797,7 @@ async def whatsapp_inbound_webhook(request: Request):
         intake = await process_whatsapp_intake(artisan, sender, media_url, body)
         summary = compose_intake_summary(intake, sender["phone_e164"])
         send_whatsapp(from_number, summary, sender["phone_e164"])
-        return empty_twiml_response()
+        return empty_twiml_response(validation_state)
 
     if pending:
         text = body.strip()
@@ -1467,11 +1813,11 @@ async def whatsapp_inbound_webhook(request: Request):
                     f"C'est validé. Devis #{created['quote_id']} créé et relances programmées depuis {sender['phone_e164']}.",
                     sender["phone_e164"],
                 )
-                return empty_twiml_response()
+                return empty_twiml_response(validation_state)
             except HTTPException as exc:
                 conn.close()
                 send_whatsapp(from_number, str(exc.detail), sender["phone_e164"])
-                return empty_twiml_response()
+                return empty_twiml_response(validation_state)
 
         if upper in {"CANCEL", "ANNULER", "STOP"}:
             conn = get_db()
@@ -1479,38 +1825,28 @@ async def whatsapp_inbound_webhook(request: Request):
             conn.commit()
             conn.close()
             send_whatsapp(from_number, "Traitement annulé. Vous pouvez envoyer un nouveau devis quand vous le souhaitez.", sender["phone_e164"])
-            return empty_twiml_response()
+            return empty_twiml_response(validation_state)
 
         conn = get_db()
         updated = apply_intake_corrections(conn, pending, text)
         conn.close()
         send_whatsapp(from_number, compose_intake_summary(updated, sender["phone_e164"]), sender["phone_e164"])
-        return empty_twiml_response()
+        return empty_twiml_response(validation_state)
 
     send_whatsapp(
         from_number,
         "Veuillez envoyer une photo ou un PDF du devis sur ce numéro. Après analyse, je vous demanderai simplement de répondre OK pour lancer les relances.",
         sender["phone_e164"],
     )
-    return empty_twiml_response()
+    return empty_twiml_response(validation_state)
 
 
 @app.get("/health")
 async def health():
-    conn = get_db()
-    artisan_count = conn.execute("SELECT COUNT(*) AS c FROM artisans").fetchone()["c"]
-    quote_count = conn.execute("SELECT COUNT(*) AS c FROM quotes").fetchone()["c"]
-    intake_count = conn.execute("SELECT COUNT(*) AS c FROM intake_sessions").fetchone()["c"]
-    conn.close()
     return {
         "status": "ok",
         "service": APP_TITLE,
         "version": app.version,
-        "db_path": str(DB_PATH),
-        "artisans": artisan_count,
-        "quotes": quote_count,
-        "intakes": intake_count,
-        "twilio_enabled": bool(TWILIO_SID and TWILIO_AUTH),
     }
 
 

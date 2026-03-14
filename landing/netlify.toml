@@ -11,14 +11,14 @@
   force = true
 
 [[redirects]]
-  from = "/app"
-  to = "/.netlify/functions/app-proxy"
+  from = "/app/*"
+  to = "/.netlify/functions/app-proxy?path=:splat"
   status = 200
   force = true
 
 [[redirects]]
-  from = "/app/*"
-  to = "/.netlify/functions/app-proxy?path=:splat"
+  from = "/app"
+  to = "/.netlify/functions/app-proxy"
   status = 200
   force = true
 
@@ -29,14 +29,14 @@
   force = true
 
 [[redirects]]
-  from = "/docs"
-  to = "/.netlify/functions/docs-proxy"
+  from = "/docs/*"
+  to = "/.netlify/functions/docs-proxy?path=:splat"
   status = 200
   force = true
 
 [[redirects]]
-  from = "/docs/*"
-  to = "/.netlify/functions/docs-proxy?path=:splat"
+  from = "/docs"
+  to = "/.netlify/functions/docs-proxy"
   status = 200
   force = true
 

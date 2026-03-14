@@ -1492,7 +1492,7 @@
                 if (submitButton) submitButton.disabled = true;
 
                 try {
-                    const response = await fetch('/api/leads', {
+                    const response = await fetch('/.netlify/functions/api-proxy?path=leads', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(payload),
