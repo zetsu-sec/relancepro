@@ -3,12 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>RelancePro — Transformez plus de devis en chantiers</title>
-    <meta name="description" content="RelancePro aide les artisans à relancer automatiquement leurs devis et à signer plus de chantiers, sans passer leurs soirées au téléphone.">
-    <meta property="og:title" content="RelancePro — Transformez plus de devis en chantiers">
-    <meta property="og:description" content="Le suivi commercial des devis, pensé pour les artisans. Import du devis, relances automatiques, pilotage simple.">
+    <title>RelancePro — relance de devis pour artisans via WhatsApp + SMS</title>
+    <meta name="description" content="RelancePro aide les artisans à suivre leurs devis sans CRM : vous envoyez le devis sur WhatsApp, vous validez le résumé, les SMS partent et vous êtes notifié si le client répond.">
+    <meta property="og:title" content="RelancePro — relance de devis pour artisans via WhatsApp + SMS">
+    <meta property="og:description" content="Le suivi de devis pensé pour les artisans : devis envoyé sur WhatsApp, résumé clair, OK, SMS automatiques et notification si le client répond.">
     <meta property="og:type" content="website">
-    <meta property="og:url" content="https://relancepro-app.netlify.app">
+    <meta property="og:url" content="https://relancepro.app">
     <meta name="theme-color" content="#0f172a">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -17,7 +17,7 @@
         :root {
             --bg: #f8fafc;
             --surface: #ffffff;
-            --surface-alt: #eef2ff;
+            --surface-alt: #eef4ff;
             --surface-dark: #0f172a;
             --text: #0f172a;
             --text-soft: #475569;
@@ -27,6 +27,7 @@
             --primary-dark: #1e3a8a;
             --primary-soft: rgba(29, 78, 216, 0.08);
             --success: #0f766e;
+            --success-soft: rgba(15, 118, 110, 0.12);
             --shadow: 0 24px 60px rgba(15, 23, 42, 0.08);
             --radius-xl: 28px;
             --radius-lg: 20px;
@@ -42,6 +43,7 @@
 
         html {
             scroll-behavior: smooth;
+            -webkit-text-size-adjust: 100%;
         }
 
         body {
@@ -50,6 +52,7 @@
             color: var(--text);
             line-height: 1.6;
             -webkit-font-smoothing: antialiased;
+            overflow-x: hidden;
         }
 
         a {
@@ -62,17 +65,17 @@
             display: block;
         }
 
+        [id] {
+            scroll-margin-top: 108px;
+        }
+
         .container {
             width: min(var(--max), calc(100% - 32px));
             margin: 0 auto;
         }
 
-        .section {
-            padding: 104px 0;
-        }
-
         .section-tight {
-            padding: 72px 0;
+            padding: 76px 0;
         }
 
         .eyebrow {
@@ -84,21 +87,20 @@
             background: var(--primary-soft);
             color: var(--primary-dark);
             font-size: 0.92rem;
-            font-weight: 600;
+            font-weight: 700;
             letter-spacing: 0.01em;
         }
 
         .section-head {
-            max-width: 760px;
-            margin-bottom: 28px;
+            max-width: 780px;
+            margin-bottom: 30px;
         }
 
         .section-head h2 {
             font-size: clamp(2rem, 4.5vw, 3.2rem);
-            line-height: 1.08;
-            margin-top: 18px;
-            margin-bottom: 18px;
-            letter-spacing: -0.03em;
+            line-height: 1.06;
+            margin: 18px 0;
+            letter-spacing: -0.04em;
         }
 
         .section-head p {
@@ -109,10 +111,10 @@
         .site-header {
             position: sticky;
             top: 0;
-            z-index: 20;
+            z-index: 50;
             backdrop-filter: blur(18px);
-            background: rgba(248, 250, 252, 0.82);
-            border-bottom: 1px solid rgba(226, 232, 240, 0.75);
+            background: rgba(248, 250, 252, 0.84);
+            border-bottom: 1px solid rgba(226, 232, 240, 0.78);
         }
 
         .nav {
@@ -146,10 +148,19 @@
             gap: 24px;
             color: var(--text-soft);
             font-size: 0.95rem;
+            flex-wrap: wrap;
+        }
+
+        .nav-links a {
+            transition: color 0.2s ease, background 0.2s ease, border-color 0.2s ease;
         }
 
         .nav-links a:hover {
             color: var(--text);
+        }
+
+        .nav-cta-short {
+            display: none;
         }
 
         .btn-group {
@@ -162,11 +173,11 @@
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            min-height: 52px;
+            min-height: 54px;
             padding: 0 22px;
             border-radius: 14px;
             border: 1px solid transparent;
-            font-weight: 600;
+            font-weight: 700;
             transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease, background 0.2s ease;
             cursor: pointer;
         }
@@ -182,7 +193,7 @@
         }
 
         .btn-secondary {
-            background: rgba(255,255,255,0.8);
+            background: rgba(255,255,255,0.88);
             border-color: var(--line);
             color: var(--text);
         }
@@ -190,44 +201,50 @@
         .hero {
             position: relative;
             overflow: hidden;
-            padding: 84px 0 72px;
+            padding: 88px 0 76px;
             background:
                 radial-gradient(circle at top left, rgba(59,130,246,0.10), transparent 32%),
-                radial-gradient(circle at right 20%, rgba(30,64,175,0.10), transparent 26%),
-                linear-gradient(180deg, #f8fafc 0%, #f8fafc 65%, #ffffff 100%);
+                radial-gradient(circle at right 22%, rgba(30,64,175,0.10), transparent 26%),
+                linear-gradient(180deg, #f8fafc 0%, #f8fafc 62%, #ffffff 100%);
         }
 
         .hero-grid {
             display: grid;
-            grid-template-columns: 1.2fr 0.88fr;
-            gap: 36px;
+            grid-template-columns: 1.12fr 0.88fr;
+            gap: 34px;
             align-items: center;
         }
 
         .hero-copy h1 {
-            font-size: clamp(2.8rem, 6vw, 5.2rem);
-            line-height: 0.98;
-            letter-spacing: -0.055em;
+            font-size: clamp(2.8rem, 6vw, 5rem);
+            line-height: 0.94;
+            letter-spacing: -0.06em;
             margin: 22px 0 22px;
-            max-width: 11ch;
+            max-width: 10.5ch;
         }
 
         .hero-copy p {
             color: var(--text-soft);
             font-size: 1.12rem;
-            max-width: 62ch;
+            max-width: 60ch;
             margin-bottom: 28px;
+        }
+
+        .hero-cta-note {
+            margin-top: 18px;
+            color: var(--text-muted);
+            font-size: 0.96rem;
         }
 
         .hero-points {
             display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
             gap: 14px;
-            margin-top: 32px;
+            margin-top: 30px;
         }
 
         .hero-point {
-            background: rgba(255,255,255,0.72);
+            background: rgba(255,255,255,0.78);
             border: 1px solid rgba(226,232,240,0.9);
             border-radius: 18px;
             padding: 18px;
@@ -235,8 +252,8 @@
 
         .hero-point strong {
             display: block;
-            font-size: 1.05rem;
-            margin-bottom: 4px;
+            font-size: 1.02rem;
+            margin-bottom: 6px;
         }
 
         .hero-point span {
@@ -257,7 +274,7 @@
             justify-content: space-between;
             align-items: flex-start;
             gap: 18px;
-            margin-bottom: 28px;
+            margin-bottom: 26px;
         }
 
         .hero-card-kicker {
@@ -267,15 +284,15 @@
         }
 
         .hero-card h3 {
-            font-size: 1.4rem;
-            line-height: 1.2;
+            font-size: 1.38rem;
+            line-height: 1.16;
             letter-spacing: -0.03em;
         }
 
         .hero-badge {
             padding: 10px 12px;
             border-radius: 999px;
-            background: rgba(15, 118, 110, 0.10);
+            background: var(--success-soft);
             color: var(--success);
             font-size: 0.82rem;
             font-weight: 700;
@@ -285,7 +302,7 @@
         .signal-list {
             display: grid;
             gap: 14px;
-            margin-bottom: 26px;
+            margin-bottom: 24px;
         }
 
         .signal-item {
@@ -299,7 +316,8 @@
             border: 1px solid #edf2f7;
         }
 
-        .signal-number {
+        .signal-number,
+        .step-index {
             width: 56px;
             height: 56px;
             border-radius: 16px;
@@ -317,14 +335,16 @@
             font-size: 1rem;
         }
 
-        .signal-item span {
+        .signal-item span,
+        .hero-note,
+        .logo-chip,
+        .mini-note,
+        .form-note {
             color: var(--text-muted);
-            font-size: 0.94rem;
         }
 
         .hero-note {
-            color: var(--text-muted);
-            font-size: 0.92rem;
+            font-size: 0.94rem;
             border-top: 1px solid var(--line);
             padding-top: 18px;
         }
@@ -339,20 +359,19 @@
         .logo-chip {
             border-radius: 16px;
             border: 1px solid var(--line);
-            background: rgba(255,255,255,0.75);
+            background: rgba(255,255,255,0.78);
             padding: 14px 16px;
             text-align: center;
             font-size: 0.95rem;
-            color: var(--text-soft);
             font-weight: 600;
         }
 
         .stats-grid,
-        .cards-3,
         .cards-4,
         .pricing-grid,
         .faq-grid,
-        .footer-grid {
+        .footer-grid,
+        .mini-proof {
             display: grid;
             gap: 20px;
         }
@@ -362,22 +381,48 @@
             margin-top: 36px;
         }
 
-        .cards-3 {
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-        }
-
         .cards-4 {
             grid-template-columns: repeat(4, minmax(0, 1fr));
         }
 
-        .pricing-grid {
+        .cards-2 {
             grid-template-columns: repeat(2, minmax(0, 1fr));
-            margin-top: 34px;
         }
 
+        .cards-3 {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+
+        .pricing-grid,
         .faq-grid,
         .footer-grid {
             grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .mini-proof {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            margin-top: 28px;
+        }
+
+        .hero-grid > *,
+        .lead-grid > *,
+        .stats-grid > *,
+        .cards-4 > *,
+        .cards-2 > *,
+        .cards-3 > *,
+        .pricing-grid > *,
+        .faq-grid > *,
+        .footer-grid > *,
+        .mini-proof > *,
+        .hero-points > *,
+        .logo-strip > * {
+            min-width: 0;
+        }
+
+        .card,
+        .hero-card,
+        .lead-card {
+            overflow-wrap: anywhere;
         }
 
         .card {
@@ -396,7 +441,8 @@
         }
 
         .card p,
-        .card li {
+        .card li,
+        .check-item span {
             color: var(--text-soft);
         }
 
@@ -448,12 +494,7 @@
             width: 72px;
             height: 72px;
             border-radius: 22px;
-            display: grid;
-            place-items: center;
-            background: linear-gradient(135deg, #dbeafe, #eff6ff);
-            color: var(--primary-dark);
             font-size: 1.2rem;
-            font-weight: 800;
         }
 
         .check-list {
@@ -473,7 +514,7 @@
             height: 22px;
             margin-top: 2px;
             border-radius: 999px;
-            background: rgba(15, 118, 110, 0.12);
+            background: var(--success-soft);
             color: var(--success);
             display: grid;
             place-items: center;
@@ -558,7 +599,8 @@
         }
 
         .lead-copy p,
-        .lead-copy li {
+        .lead-copy li,
+        .lead-copy .check-item span {
             color: rgba(255,255,255,0.78);
         }
 
@@ -568,6 +610,11 @@
             border-radius: 28px;
             padding: 28px;
             box-shadow: 0 32px 60px rgba(2, 6, 23, 0.24);
+        }
+
+        .lead-intro {
+            margin-bottom: 18px;
+            color: var(--text-soft);
         }
 
         .form-grid {
@@ -623,7 +670,6 @@
         }
 
         .form-note {
-            color: var(--text-muted);
             font-size: 0.9rem;
             margin-top: 14px;
         }
@@ -673,6 +719,10 @@
             font-size: 0.92rem;
         }
 
+        .mobile-sticky-cta {
+            display: none;
+        }
+
         .reveal {
             opacity: 0;
             transform: translateY(18px);
@@ -690,61 +740,274 @@
             .pricing-grid,
             .faq-grid,
             .footer-grid,
-            .cards-4 {
+            .cards-4,
+            .cards-2,
+            .cards-3 {
                 grid-template-columns: 1fr;
             }
 
-            .cards-3,
             .stats-grid,
             .logo-strip,
-            .hero-points {
+            .hero-points,
+            .mini-proof {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
             }
         }
 
         @media (max-width: 760px) {
-            .section {
-                padding: 80px 0;
+            body {
+                padding-bottom: 92px;
+            }
+
+            .container {
+                width: min(var(--max), calc(100% - 24px));
             }
 
             .section-tight {
-                padding: 60px 0;
+                padding: 56px 0;
+            }
+
+            .section-head {
+                margin-bottom: 24px;
+            }
+
+            .section-head p,
+            .hero-copy p {
+                font-size: 1rem;
+            }
+
+            .site-header {
+                background: rgba(248, 250, 252, 0.94);
             }
 
             .nav {
                 min-height: 72px;
+                padding: 14px 0 12px;
+                gap: 12px;
+                flex-wrap: wrap;
+            }
+
+            .brand {
+                gap: 10px;
+                font-size: 1rem;
+            }
+
+            .brand-mark {
+                width: 38px;
+                height: 38px;
+                border-radius: 12px;
+            }
+
+            .nav > .btn {
+                min-height: 46px;
+                padding: 0 16px;
+                font-size: 0.94rem;
+                margin-left: auto;
             }
 
             .nav-links {
+                display: flex;
+                order: 3;
+                width: 100%;
+                gap: 10px;
+                overflow-x: auto;
+                padding-bottom: 2px;
+                -ms-overflow-style: none;
+                scrollbar-width: none;
+            }
+
+            .nav-links::-webkit-scrollbar {
                 display: none;
             }
 
+            .nav-links a {
+                white-space: nowrap;
+                padding: 10px 12px;
+                border-radius: 999px;
+                border: 1px solid var(--line);
+                background: rgba(255,255,255,0.92);
+            }
+
+            .nav-cta-long {
+                display: none;
+            }
+
+            .nav-cta-short {
+                display: inline;
+            }
+
             .hero {
-                padding-top: 54px;
+                padding: 40px 0 52px;
+            }
+
+            .hero-grid,
+            .lead-grid {
+                gap: 22px;
             }
 
             .hero-copy h1 {
                 max-width: 100%;
+                margin: 18px 0;
+                line-height: 0.98;
             }
 
-            .cards-3,
+            .btn-group {
+                flex-direction: column;
+            }
+
+            .btn-group .btn,
+            .pricing-card .btn {
+                width: 100%;
+            }
+
+            .hero-points {
+                margin-top: 22px;
+                gap: 12px;
+            }
+
+            .hero-point,
+            .signal-item,
+            .process-step,
+            .card,
+            .lead-card {
+                padding: 20px;
+            }
+
+            .hero-card {
+                padding: 20px;
+                border-radius: 22px;
+            }
+
+            .hero-card-top {
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 12px;
+                margin-bottom: 20px;
+            }
+
+            .hero-card h3 {
+                font-size: 1.2rem;
+            }
+
+            .hero-note {
+                padding-top: 16px;
+            }
+
             .stats-grid,
             .hero-points,
             .logo-strip,
-            .form-grid {
+            .form-grid,
+            .mini-proof {
                 grid-template-columns: 1fr;
+            }
+
+            .logo-strip {
+                gap: 10px;
+                margin-top: 24px;
+            }
+
+            .logo-chip {
+                padding: 12px 10px;
+            }
+
+            .process-steps {
+                gap: 14px;
+                margin-top: 28px;
             }
 
             .process-step,
             .signal-item {
                 grid-template-columns: 1fr;
+                gap: 12px;
             }
 
             .step-index,
             .signal-number {
-                width: 56px;
-                height: 56px;
+                width: 52px;
+                height: 52px;
                 border-radius: 16px;
+            }
+
+            .price {
+                flex-wrap: wrap;
+                align-items: baseline;
+            }
+
+            .lead-card {
+                border-radius: 22px;
+            }
+
+            input,
+            select,
+            textarea {
+                padding: 14px 14px;
+            }
+
+            .faq-item {
+                padding: 20px;
+            }
+
+            .footer {
+                padding: 28px 0 40px;
+            }
+
+            .footer-bottom {
+                flex-direction: column;
+                gap: 8px;
+            }
+
+            .mobile-sticky-cta {
+                position: fixed;
+                left: 12px;
+                right: 12px;
+                bottom: 12px;
+                z-index: 60;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                min-height: 56px;
+                border-radius: 16px;
+                background: linear-gradient(135deg, var(--primary), var(--primary-dark));
+                color: #fff;
+                font-weight: 800;
+                box-shadow: 0 18px 34px rgba(29, 78, 216, 0.28);
+            }
+        }
+
+        @media (max-width: 520px) {
+            .eyebrow {
+                gap: 8px;
+                padding: 8px 12px;
+                font-size: 0.84rem;
+            }
+
+            .section-head h2 {
+                font-size: clamp(1.75rem, 9vw, 2.15rem);
+                line-height: 1.08;
+                margin: 14px 0;
+            }
+
+            .hero-copy h1 {
+                font-size: clamp(2.05rem, 11vw, 2.85rem);
+                letter-spacing: -0.05em;
+            }
+
+            .hero-card,
+            .hero-point,
+            .signal-item,
+            .process-step,
+            .card,
+            .lead-card {
+                padding: 18px;
+            }
+
+            .hero-badge {
+                font-size: 0.78rem;
+            }
+
+            .btn,
+            .mobile-sticky-cta {
+                min-height: 52px;
             }
         }
     </style>
@@ -758,11 +1021,11 @@
             </a>
             <nav class="nav-links">
                 <a href="#probleme">Problème</a>
-                <a href="#solution">Solution</a>
+                <a href="#solution">Comment ça marche</a>
                 <a href="#tarifs">Tarifs</a>
                 <a href="#faq">FAQ</a>
             </nav>
-            <a href="#demo" class="btn btn-secondary">Demander une démo</a>
+            <a href="#demo" class="btn btn-secondary nav-cta"><span class="nav-cta-long">Recevoir la présentation</span><span class="nav-cta-short">Présentation</span></a>
         </div>
     </header>
 
@@ -770,28 +1033,30 @@
         <section class="hero">
             <div class="container hero-grid">
                 <div class="hero-copy reveal visible">
-                    <span class="eyebrow">Le suivi de devis pensé pour les artisans</span>
-                    <h1>Chaque devis non relancé est un chantier qui s’éloigne.</h1>
+                    <span class="eyebrow">Pour les artisans qui veulent suivre leurs devis sans CRM</span>
+                    <h1>Envoyez votre devis sur WhatsApp. RelancePro gère le suivi.</h1>
                     <p>
-                        RelancePro aide les artisans à reprendre le contrôle de leurs devis en automatisant le suivi commercial:
-                        import du devis, relances SMS planifiées, réponses centralisées, pilotage simple.
+                        RelancePro est pensé pour les artisans sur le terrain : vous envoyez votre devis en photo ou PDF sur votre numéro dédié,
+                        vous recevez un résumé clair, vous répondez OK, puis les relances SMS partent automatiquement.
+                        Si le client répond, vous êtes notifié pour reprendre la main.
                     </p>
                     <div class="btn-group">
-                        <a href="#demo" class="btn btn-primary">Recevoir une démo</a>
-                        <a href="#solution" class="btn btn-secondary">Voir comment ça fonctionne</a>
+                        <a href="#demo" class="btn btn-primary">Recevoir la présentation</a>
+                        <a href="#solution" class="btn btn-secondary">Voir les 3 étapes</a>
                     </div>
+                    <p class="hero-cta-note">Pas d’application à installer. Pas de CRM à remplir. Pas de SMS envoyé sans votre validation.</p>
                     <div class="hero-points">
                         <div class="hero-point">
-                            <strong>Plus de signatures</strong>
-                            <span>Une relance sérieuse vaut mieux qu’un devis oublié.</span>
+                            <strong>Ce que c’est</strong>
+                            <span>Un suivi de devis déclenché depuis WhatsApp, pas un logiciel commercial de plus.</span>
                         </div>
                         <div class="hero-point">
-                            <strong>Moins d’administratif</strong>
-                            <span>Le suivi part automatiquement, sans y penser chaque soir.</span>
+                            <strong>Pour qui</strong>
+                            <span>Artisans et petites équipes qui envoient déjà des devis mais manquent de temps pour relancer.</span>
                         </div>
                         <div class="hero-point">
-                            <strong>Zéro application imposée</strong>
-                            <span>Un service web simple, pensé pour un usage terrain.</span>
+                            <strong>Ce qu’il se passe ensuite</strong>
+                            <span>Après votre OK, les SMS partent automatiquement et vous êtes prévenu dès qu’un client répond.</span>
                         </div>
                     </div>
                 </div>
@@ -799,36 +1064,36 @@
                 <aside class="hero-card reveal">
                     <div class="hero-card-top">
                         <div>
-                            <div class="hero-card-kicker">Ce que RelancePro automatise</div>
-                            <h3>Un suivi commercial propre, sans usine à gaz.</h3>
+                            <div class="hero-card-kicker">Le flow RelancePro, en 3 étapes</div>
+                            <h3>Vous déclenchez depuis votre téléphone. RelancePro suit le devis jusqu’à la réponse du client.</h3>
                         </div>
-                        <span class="hero-badge">Bêta privée</span>
+                        <span class="hero-badge">WhatsApp + SMS</span>
                     </div>
                     <div class="signal-list">
                         <div class="signal-item">
                             <div class="signal-number">01</div>
                             <div>
-                                <strong>Import d’un devis en photo ou PDF</strong>
-                                <span>Les informations utiles sont extraites pour préparer le suivi client.</span>
+                                <strong>Vous envoyez le devis sur votre numéro RelancePro</strong>
+                                <span>Photo, PDF ou capture : depuis le chantier ou le bureau, sans ressaisir votre dossier.</span>
                             </div>
                         </div>
                         <div class="signal-item">
                             <div class="signal-number">02</div>
                             <div>
-                                <strong>Plan de relance automatique</strong>
-                                <span>Les rappels sont envoyés au bon moment, sans oubli ni délai excessif.</span>
+                                <strong>Vous recevez un résumé avant lancement</strong>
+                                <span>Client, montant et logique de relance sont remis à plat avant le moindre SMS.</span>
                             </div>
                         </div>
                         <div class="signal-item">
                             <div class="signal-number">03</div>
                             <div>
-                                <strong>Suivi centralisé</strong>
-                                <span>Vous voyez quels devis avancent, quels clients répondent et où agir en priorité.</span>
+                                <strong>Vous répondez OK. Les SMS partent. Si le client répond, vous êtes notifié.</strong>
+                                <span>RelancePro suit ensuite le dossier et vous remonte les réponses utiles au bon moment.</span>
                             </div>
                         </div>
                     </div>
                     <p class="hero-note">
-                        Pensé pour les plombiers, électriciens, chauffagistes, peintres, menuisiers et autres métiers où le temps terrain passe avant l’administratif.
+                        Conçu pour les artisans qui veulent un cadre simple : envoyer, valider, laisser tourner, reprendre la main au bon moment.
                     </p>
                 </aside>
             </div>
@@ -846,37 +1111,37 @@
             <div class="container">
                 <div class="section-head reveal">
                     <span class="eyebrow">Le vrai problème</span>
-                    <h2>Un devis envoyé sans suivi sérieux finit souvent en silence.</h2>
+                    <h2>Le devis est souvent fait. Le vrai manque, c’est le suivi derrière.</h2>
                     <p>
-                        Dans beaucoup d’entreprises artisanales, les devis sont faits correctement mais le suivi dépend du temps disponible.
-                        Résultat: les relances passent après le chantier, le téléphone, les urgences et la paperasse.
+                        Quand la journée déborde, la relance passe après le chantier, les appels et l’administratif.
+                        Résultat : des devis qui refroidissent, des relances repoussées, et aucune vision nette de ce qu’il faut reprendre en priorité.
                     </p>
                 </div>
                 <div class="stats-grid">
                     <article class="card stat-card reveal">
-                        <span class="stat-value">Trop tard</span>
-                        <p>La relance arrive souvent quand le client a déjà avancé avec quelqu’un d’autre.</p>
+                        <span class="stat-value">Devis oubliés</span>
+                        <p>Le client avance ailleurs pendant que votre devis reste sans nouvelle.</p>
                     </article>
                     <article class="card stat-card reveal">
-                        <span class="stat-value">Trop flou</span>
-                        <p>Sans tableau de suivi, il devient difficile de savoir quels devis doivent être repris en priorité.</p>
+                        <span class="stat-value">Relances repoussées</span>
+                        <p>Relancer un par un demande du temps et finit souvent remis au lendemain.</p>
                     </article>
                     <article class="card stat-card reveal">
-                        <span class="stat-value">Trop manuel</span>
-                        <p>Relancer un à un les devis prend du temps, casse le rythme et n’est jamais prioritaire sur le terrain.</p>
+                        <span class="stat-value">Priorités floues</span>
+                        <p>Sans suivi lisible, difficile de savoir quels devis sont chauds et lesquels sont en train de mourir.</p>
                     </article>
                 </div>
             </div>
         </section>
 
-        <section id="solution" class="section process">
+        <section id="solution" class="section-tight process">
             <div class="container">
                 <div class="section-head reveal">
-                    <span class="eyebrow">La solution</span>
-                    <h2>Un système simple pour ne plus laisser les devis refroidir.</h2>
+                    <span class="eyebrow">Comment ça marche</span>
+                    <h2>En 3 étapes, sur mobile, sans changer votre façon de faire les devis.</h2>
                     <p>
-                        RelancePro ne remplace pas votre relation client. Il structure le suivi pour que chaque devis soit relancé avec méthode,
-                        au bon moment, avec une présentation propre et cohérente.
+                        Le parcours doit se comprendre en quelques secondes : vous envoyez le devis, vous validez le résumé,
+                        RelancePro envoie les SMS et vous remonte les réponses client.
                     </p>
                 </div>
 
@@ -884,11 +1149,11 @@
                     <article class="process-step reveal">
                         <div class="step-index">1</div>
                         <div>
-                            <h3>Vous transmettez le devis</h3>
-                            <p>Photo, scan ou PDF: le devis est importé dans le système pour préparer automatiquement le suivi commercial.</p>
+                            <h3>Vous envoyez le devis au numéro WhatsApp dédié</h3>
+                            <p>Photo, PDF ou capture : vous utilisez le devis tel qu’il existe déjà, depuis le chantier ou le bureau.</p>
                             <div class="check-list">
-                                <div class="check-item"><span class="check-mark">•</span><span>Informations client et montant pré-remplis</span></div>
-                                <div class="check-item"><span class="check-mark">•</span><span>Usage pensé pour le mobile comme pour le bureau</span></div>
+                                <div class="check-item"><span class="check-mark">•</span><span>Aucune ressaisie dans un CRM</span></div>
+                                <div class="check-item"><span class="check-mark">•</span><span>Le point d’entrée reste WhatsApp</span></div>
                             </div>
                         </div>
                     </article>
@@ -896,11 +1161,11 @@
                     <article class="process-step reveal">
                         <div class="step-index">2</div>
                         <div>
-                            <h3>RelancePro pilote le calendrier</h3>
-                            <p>Les relances partent selon une séquence définie pour maintenir la pression commerciale sans donner l’impression de harceler.</p>
+                            <h3>RelancePro vous renvoie un résumé à valider</h3>
+                            <p>Avant le lancement, vous voyez le client, le montant et la séquence de relance. Un simple OK suffit pour démarrer.</p>
                             <div class="check-list">
-                                <div class="check-item"><span class="check-mark">•</span><span>Rythme de relance cohérent</span></div>
-                                <div class="check-item"><span class="check-mark">•</span><span>Messages professionnels et contextualisés</span></div>
+                                <div class="check-item"><span class="check-mark">•</span><span>Pas de SMS envoyé sans votre accord</span></div>
+                                <div class="check-item"><span class="check-mark">•</span><span>Résumé clair, lisible sur téléphone</span></div>
                             </div>
                         </div>
                     </article>
@@ -908,11 +1173,11 @@
                     <article class="process-step reveal">
                         <div class="step-index">3</div>
                         <div>
-                            <h3>Vous intervenez uniquement quand ça compte</h3>
-                            <p>Quand un client répond ou montre un signal d’intérêt, vous reprenez la main au bon moment, avec le bon contexte.</p>
+                            <h3>Les SMS partent automatiquement. Si le client répond, vous êtes notifié</h3>
+                            <p>Une fois validé, RelancePro suit le devis pour vous. Vous revenez seulement quand il y a un vrai signal à traiter.</p>
                             <div class="check-list">
-                                <div class="check-item"><span class="check-mark">•</span><span>Vision claire sur les devis chauds</span></div>
-                                <div class="check-item"><span class="check-mark">•</span><span>Moins d’administratif, plus de temps sur le terrain</span></div>
+                                <div class="check-item"><span class="check-mark">•</span><span>Relances régulières sans penser au calendrier</span></div>
+                                <div class="check-item"><span class="check-mark">•</span><span>Notification dès qu’un client répond</span></div>
                             </div>
                         </div>
                     </article>
@@ -923,29 +1188,43 @@
         <section class="section-tight">
             <div class="container">
                 <div class="section-head reveal">
-                    <span class="eyebrow">Pourquoi ça change la donne</span>
-                    <h2>Un outil utile ne doit pas demander une heure de gestion de plus.</h2>
+                    <span class="eyebrow">Clair et rassurant</span>
+                    <h2>Vous gardez le contrôle. RelancePro prend la charge répétitive.</h2>
                     <p>
-                        Le bon produit pour ce marché n’est pas un CRM complexe. C’est un système sobre, immédiatement compréhensible,
-                        qui aide une petite structure à signer plus sans ajouter de friction.
+                        Le produit n’est pas là pour changer votre métier. Il sert à enlever la partie pénible : penser aux relances,
+                        les envoyer au bon moment et remonter les réponses utiles.
                     </p>
                 </div>
                 <div class="cards-4">
                     <article class="card reveal">
-                        <h3>Simple à adopter</h3>
-                        <p>Pas besoin de former toute l’entreprise sur un outil lourd ou de changer les habitudes de travail.</p>
+                        <h3>Vous gardez le déclenchement</h3>
+                        <p>C’est vous qui envoyez le devis et donnez l’OK final avant le lancement du suivi.</p>
                     </article>
                     <article class="card reveal">
-                        <h3>Orienté résultat</h3>
-                        <p>Le sujet n’est pas la gestion commerciale en général. Le sujet est de récupérer plus de devis signés.</p>
+                        <h3>RelancePro gère la régularité</h3>
+                        <p>Une fois lancé, le suivi SMS part au bon rythme sans que vous y reveniez tous les soirs.</p>
                     </article>
                     <article class="card reveal">
-                        <h3>Compatible terrain</h3>
-                        <p>Le suivi peut commencer depuis un téléphone, mais le pilotage reste accessible sur le web quand il faut revoir l’activité.</p>
+                        <h3>Vous êtes prévenu quand ça bouge</h3>
+                        <p>Si le client répond, vous récupérez l’info utile pour reprendre la conversation au bon moment.</p>
                     </article>
                     <article class="card reveal">
-                        <h3>Crédible pour une TPE</h3>
-                        <p>Un artisan veut une solution claire, rapide à comprendre, avec un coût simple et une vraie utilité métier.</p>
+                        <h3>Aucun outil lourd à déployer</h3>
+                        <p>WhatsApp comme entrée, pas de CRM à nourrir, pas d’application à installer pour l’équipe.</p>
+                    </article>
+                </div>
+                <div class="mini-proof">
+                    <article class="card reveal">
+                        <h3>Numéro dédié</h3>
+                        <p>Chaque artisan est suivi sur son propre numéro RelancePro, pour un cadre propre et lisible.</p>
+                    </article>
+                    <article class="card reveal">
+                        <h3>SMS sobres</h3>
+                        <p>Messages professionnels, cadence pensée pour relancer sans sur-solliciter vos clients.</p>
+                    </article>
+                    <article class="card reveal">
+                        <h3>Usage terrain</h3>
+                        <p>Le parcours tient sur quelques actions simples, lisibles sur mobile, même entre deux chantiers.</p>
                     </article>
                 </div>
             </div>
@@ -954,10 +1233,10 @@
         <section id="tarifs" class="section-tight">
             <div class="container">
                 <div class="section-head reveal">
-                    <span class="eyebrow">Offre de lancement</span>
-                    <h2>Une tarification pensée pour rester simple.</h2>
+                    <span class="eyebrow">Tarifs simples</span>
+                    <h2>Un abonnement qui doit se rentabiliser avec un devis récupéré, pas avec des heures de paramétrage.</h2>
                     <p>
-                        L’objectif est que le service soit rentable dès qu’il aide à récupérer ne serait-ce qu’un devis supplémentaire.
+                        Le service doit rester simple à comprendre et vite rentable dès qu’il évite de laisser filer quelques chantiers.
                     </p>
                 </div>
 
@@ -969,88 +1248,77 @@
                             <strong>49€</strong>
                             <span>/ mois</span>
                         </div>
-                        <p>Pour l’artisan ou la petite structure qui veut professionnaliser le suivi sans complexité.</p>
+                        <p>Pour l’artisan ou la petite structure qui veut relancer sérieusement sans ajouter un outil lourd.</p>
                         <ul class="list">
                             <li>Jusqu’à 30 devis suivis par mois</li>
-                            <li>Relances automatiques par SMS</li>
-                            <li>Vue simple sur les réponses et les opportunités</li>
-                            <li>Onboarding accompagné</li>
+                            <li>Flow WhatsApp → résumé → OK → SMS</li>
+                            <li>Suivi simple des réponses client</li>
+                            <li>Mise en route accompagnée</li>
                         </ul>
-                        <a href="#demo" class="btn btn-secondary">Être recontacté</a>
+                        <a href="#demo" class="btn btn-secondary">Recevoir la présentation</a>
                     </article>
 
                     <article class="card pricing-card featured reveal">
-                        <span class="pricing-pill">Pour les structures plus actives</span>
+                        <span class="pricing-pill">Pour les entreprises plus actives</span>
                         <h3>Pro</h3>
                         <div class="price">
                             <strong>79€</strong>
                             <span>/ mois</span>
                         </div>
-                        <p>Pour les entreprises qui émettent beaucoup de devis et veulent un suivi commercial plus constant.</p>
+                        <p>Pour les structures qui envoient beaucoup de devis et veulent un suivi constant sans y penser chaque soir.</p>
                         <ul class="list">
                             <li>Volume étendu de devis suivis</li>
-                            <li>Relances et pilotage renforcés</li>
+                            <li>Relances SMS automatiques renforcées</li>
                             <li>Priorisation des dossiers à reprendre</li>
                             <li>Accompagnement de mise en place</li>
                         </ul>
-                        <a href="#demo" class="btn btn-primary">Demander une démo</a>
+                        <a href="#demo" class="btn btn-primary">Recevoir la présentation</a>
                     </article>
                 </div>
             </div>
         </section>
 
-        <section id="demo" class="section lead-section">
+        <section id="demo" class="section-tight lead-section">
             <div class="container lead-grid">
                 <div class="lead-copy reveal">
-                    <span class="eyebrow">Accès anticipé</span>
-                    <h2 style="margin-top:18px; margin-bottom:18px; font-size:clamp(2rem, 4vw, 3.2rem); line-height:1.08; letter-spacing:-0.04em;">Recevez une démo et dites-nous comment vous gérez vos devis aujourd’hui.</h2>
+                    <span class="eyebrow">Recevoir la présentation</span>
+                    <h2 style="margin-top:18px; margin-bottom:18px; font-size:clamp(2rem, 4vw, 3.2rem); line-height:1.08; letter-spacing:-0.04em;">Laissez votre email. On vous envoie le fonctionnement, les étapes et la mise en route.</h2>
                     <p>
-                        RelancePro est en phase de lancement. Nous prenons les premiers retours terrain pour affiner le produit avec des artisans qui ont un vrai volume de devis.
+                        Vous recevez une présentation claire : à qui s’adresse RelancePro, comment fonctionne le numéro WhatsApp dédié,
+                        ce qui se passe après votre OK et comment démarrer sans changer vos habitudes.
                     </p>
                     <div class="check-list" style="margin-top:24px;">
-                        <div class="check-item"><span class="check-mark">•</span><span>Démo produit et retour sur votre usage actuel</span></div>
-                        <div class="check-item"><span class="check-mark">•</span><span>Priorité aux entreprises qui envoient régulièrement des devis</span></div>
-                        <div class="check-item"><span class="check-mark">•</span><span>Aucune application à installer pour démarrer</span></div>
+                        <div class="check-item"><span class="check-mark">•</span><span>Le parcours en 3 étapes, noir sur blanc</span></div>
+                        <div class="check-item"><span class="check-mark">•</span><span>Réponse par email, pas d’appel surprise</span></div>
+                        <div class="check-item"><span class="check-mark">•</span><span>Mise en place simple, cadrée et pensée terrain</span></div>
                     </div>
                 </div>
 
                 <div class="lead-card reveal">
-                    <form name="relancepro-demo" method="POST" data-netlify="true" netlify-honeypot="bot-field">
-                        <input type="hidden" name="form-name" value="relancepro-demo">
-                        <p class="bot-field">
-                            <label>Ne pas remplir ce champ <input name="bot-field"></label>
-                        </p>
+                    <p class="lead-intro">Formulaire court : on vous envoie la présentation par email et on voit ensuite si RelancePro colle à votre volume de devis.</p>
+                    <form id="lead-form" name="relancepro-demo" method="POST">
                         <div class="form-grid">
-                            <div class="field">
-                                <label for="nom">Nom</label>
-                                <input id="nom" name="nom" type="text" placeholder="Jean Dupont" required>
-                            </div>
-                            <div class="field">
-                                <label for="entreprise">Entreprise</label>
-                                <input id="entreprise" name="entreprise" type="text" placeholder="Dupont Plomberie" required>
-                            </div>
-                            <div class="field">
+                            <div class="field full">
                                 <label for="email">Email</label>
-                                <input id="email" name="email" type="email" placeholder="contact@entreprise.fr" required>
+                                <input id="email" name="email" type="email" autocomplete="email" placeholder="vous@entreprise.fr" required>
                             </div>
                             <div class="field">
-                                <label for="telephone">Téléphone</label>
-                                <input id="telephone" name="telephone" type="tel" placeholder="06 12 34 56 78" required>
+                                <label for="name">Nom</label>
+                                <input id="name" name="name" type="text" autocomplete="name" placeholder="Jean Dupont" required>
+                            </div>
+                            <div class="field">
+                                <label for="company">Entreprise</label>
+                                <input id="company" name="company" type="text" autocomplete="organization" placeholder="Dupont Plomberie" required>
+                            </div>
+                            <div class="field">
+                                <label for="phone">Téléphone</label>
+                                <input id="phone" name="phone" type="tel" autocomplete="tel" placeholder="06 12 34 56 78">
                             </div>
                             <div class="field">
                                 <label for="metier">Métier</label>
-                                <select id="metier" name="metier" required>
-                                    <option value="">Sélectionnez</option>
-                                    <option>Plombier</option>
-                                    <option>Électricien</option>
-                                    <option>Peintre</option>
-                                    <option>Menuisier</option>
-                                    <option>Chauffagiste</option>
-                                    <option>Maçon</option>
-                                    <option>Autre</option>
-                                </select>
+                                <input id="metier" name="metier" type="text" placeholder="Plomberie, électricité, peinture...">
                             </div>
-                            <div class="field">
+                            <div class="field full">
                                 <label for="volume">Volume de devis / mois</label>
                                 <select id="volume" name="volume" required>
                                     <option value="">Sélectionnez</option>
@@ -1061,12 +1329,12 @@
                                 </select>
                             </div>
                             <div class="field full">
-                                <label for="message">Comment gérez-vous vos relances aujourd’hui ?</label>
-                                <textarea id="message" name="message" placeholder="Exemple: appels manuels, SMS, tableur, rien de structuré..."></textarea>
+                                <label for="message">Contexte (optionnel)</label>
+                                <textarea id="message" name="message" placeholder="Ex: on envoie 20 devis/mois, besoin d’un système simple sans CRM."></textarea>
                             </div>
                             <div class="field full">
-                                <button type="submit" class="btn btn-primary" style="width:100%;">Demander une démo</button>
-                                <p class="form-note">Formulaire hébergé par Netlify. Nous vous recontactons pour organiser un échange et vérifier l’adéquation avec votre activité.</p>
+                                <button type="submit" class="btn btn-primary" style="width:100%;">Recevoir la présentation</button>
+                                <p id="lead-form-status" class="form-note">Réponse par email, sans spam et sans appel non demandé.</p>
                             </div>
                         </div>
                     </form>
@@ -1077,25 +1345,34 @@
         <section id="faq" class="section-tight">
             <div class="container">
                 <div class="section-head reveal">
-                    <span class="eyebrow">Questions fréquentes</span>
-                    <h2>Les points essentiels, sans jargon.</h2>
+                    <span class="eyebrow">FAQ terrain</span>
+                    <h2>Les questions qu’un artisan se pose avant d’essayer.</h2>
+                    <p>Le but est simple : savoir rapidement si RelancePro colle à votre manière de bosser.</p>
                 </div>
                 <div class="faq-grid">
                     <article class="card faq-item reveal">
-                        <h3>Faut-il installer une application ?</h3>
-                        <p>Non. La direction privilégiée est un service web simple, utilisable rapidement, sans déploiement lourd sur le téléphone des équipes.</p>
+                        <h3>À qui s’adresse RelancePro ?</h3>
+                        <p>Aux artisans et petites équipes qui envoient déjà des devis mais n’ont pas le temps de relancer proprement chaque dossier.</p>
                     </article>
                     <article class="card faq-item reveal">
-                        <h3>Est-ce un CRM complet ?</h3>
-                        <p>Non. RelancePro vise d’abord un problème précis: mieux suivre les devis pour signer plus de chantiers, sans complexité inutile.</p>
+                        <h3>Faut-il changer ma façon de faire les devis ?</h3>
+                        <p>Non. Vous continuez à faire vos devis comme aujourd’hui. RelancePro intervient après, au moment du suivi.</p>
                     </article>
                     <article class="card faq-item reveal">
-                        <h3>Pourquoi les relances sont-elles automatisées ?</h3>
-                        <p>Parce qu’en pratique, les relances passent souvent après le terrain. L’automatisation apporte de la régularité et réduit les oublis.</p>
+                        <h3>Que se passe-t-il juste après l’envoi du devis ?</h3>
+                        <p>Vous recevez un résumé du dossier et de la séquence de relance prévue. Vous répondez OK pour lancer.</p>
                     </article>
                     <article class="card faq-item reveal">
-                        <h3>À qui s’adresse le service ?</h3>
-                        <p>Aux artisans et petites structures qui envoient des devis régulièrement et veulent un suivi plus rigoureux sans se compliquer la vie.</p>
+                        <h3>Les SMS partent-ils sans mon accord ?</h3>
+                        <p>Non. Vous recevez d’abord un résumé clair. Les relances se lancent uniquement après votre validation.</p>
+                    </article>
+                    <article class="card faq-item reveal">
+                        <h3>Comment suis-je prévenu si le client répond ?</h3>
+                        <p>RelancePro vous remonte la réponse pour que vous repreniez la main au bon moment, avec le contexte du devis.</p>
+                    </article>
+                    <article class="card faq-item reveal">
+                        <h3>Faut-il installer une application ou un CRM ?</h3>
+                        <p>Non. Le point d’entrée reste WhatsApp et le suivi est pensé pour rester simple, sans outil lourd à déployer.</p>
                     </article>
                 </div>
             </div>
@@ -1110,24 +1387,80 @@
                         <span class="brand-mark"></span>
                         <span>RelancePro</span>
                     </div>
-                    <p>Solution de suivi de devis pour artisans. Objectif: transformer plus de devis en chantiers, avec moins de charge mentale commerciale.</p>
+                    <p>Le suivi de devis pour artisans : WhatsApp pour déclencher, validation humaine, SMS automatiques et notification quand le client répond.</p>
                 </div>
                 <div class="footer-col">
                     <h4>Informations</h4>
                     <div class="footer-links">
-                        <a href="#demo">Demander une démo</a>
+                        <a href="#demo">Recevoir la présentation</a>
                         <a href="#faq">Questions fréquentes</a>
-                        <a href="#">Mentions légales</a>
-                        <a href="#">Politique de confidentialité</a>
+                        <a href="#legal">Mentions légales</a>
+                        <a href="#privacy">Politique de confidentialité</a>
                     </div>
                 </div>
             </div>
             <div class="footer-bottom">
                 <span>© RelancePro — Tous droits réservés.</span>
-                <span>Site de présentation — accès anticipé en cours.</span>
+                <span>Usage terrain, mise en route simple, suivi sérieux.</span>
             </div>
         </div>
     </footer>
+
+    <section id="legal" class="section-tight">
+        <div class="container">
+            <div class="section-head reveal">
+                <span class="eyebrow">Mentions légales</span>
+                <h2>Informations de contact et cadre d’utilisation</h2>
+                <p>
+                    RelancePro est un service de suivi de devis destiné aux artisans. Cette page présente
+                    une version de démonstration commerciale du service. Pour toute question sur le produit,
+                    l’utilisation du service ou la mise en place, utilisez le formulaire email ci-dessus.
+                </p>
+            </div>
+            <div class="cards-4 cards-2">
+                <div class="card reveal">
+                    <h3>Éditeur</h3>
+                    <p>RelancePro</p>
+                    <p>Service de suivi de devis et de relance client pour artisans.</p>
+                </div>
+                <div class="card reveal">
+                    <h3>Contact</h3>
+                    <p>Contact via le formulaire email de la page.</p>
+                    <p>Réponse manuelle par email et accompagnement de mise en place.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section id="privacy" class="section-tight" style="padding-top: 0;">
+        <div class="container">
+            <div class="section-head reveal">
+                <span class="eyebrow">Confidentialité</span>
+                <h2>Les devis et réponses clients doivent rester traités avec sérieux</h2>
+                <p>
+                    RelancePro traite des informations utiles au suivi commercial : coordonnées du client,
+                    contenu du devis, réponses aux relances et état du dossier. L’objectif est uniquement de
+                    faciliter le suivi du devis et de remonter les réponses utiles à l’artisan.
+                </p>
+            </div>
+            <div class="cards-4 cards-3">
+                <div class="card reveal">
+                    <h3>Données utilisées</h3>
+                    <p>Nom du client, numéro, montant, description du devis, historique des relances et réponses.</p>
+                </div>
+                <div class="card reveal">
+                    <h3>Usage</h3>
+                    <p>Préparer, envoyer et suivre des relances SMS liées au devis, sans détourner les données pour un autre usage.</p>
+                </div>
+                <div class="card reveal">
+                    <h3>Principe</h3>
+                    <p>Pas de promesse floue : les données servent au suivi du devis et doivent rester accessibles de façon claire et encadrée.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <a href="#demo" class="mobile-sticky-cta">Recevoir la présentation</a>
 
     <script>
         const observer = new IntersectionObserver((entries) => {
@@ -1145,6 +1478,40 @@
             }
             observer.observe(element);
         });
+
+        const leadForm = document.getElementById('lead-form');
+        const leadFormStatus = document.getElementById('lead-form-status');
+
+        if (leadForm && leadFormStatus) {
+            leadForm.addEventListener('submit', async (event) => {
+                event.preventDefault();
+                const submitButton = leadForm.querySelector('button[type="submit"]');
+                const payload = Object.fromEntries(new FormData(leadForm).entries());
+
+                leadFormStatus.textContent = 'Envoi en cours...';
+                if (submitButton) submitButton.disabled = true;
+
+                try {
+                    const response = await fetch('/api/leads', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload),
+                    });
+
+                    if (!response.ok) {
+                        throw new Error(`Lead capture failed: ${response.status}`);
+                    }
+
+                    leadForm.reset();
+                    leadFormStatus.textContent = 'Bien reçu. Votre demande est enregistrée et on vous recontacte par email.';
+                } catch (error) {
+                    console.error(error);
+                    leadFormStatus.textContent = 'Erreur côté formulaire. Réessayez dans quelques minutes ou contactez-nous directement par email.';
+                } finally {
+                    if (submitButton) submitButton.disabled = false;
+                }
+            });
+        }
     </script>
 </body>
 </html>
