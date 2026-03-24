@@ -1,6 +1,6 @@
 fastapi==0.115.0
 uvicorn==0.30.0
-twilio==9.0.0
+# twilio==9.0.0  # ABANDONED — FR regulatory bundle never approved. See reviews/01-architecture.md
 python-multipart==0.0.9
 pillow==10.4.0
 pytesseract==0.3.13
