@@ -910,8 +910,17 @@ def format_relance_message(step: int, artisan_name: str, client_name: Optional[s
 
 def schedule_relances(conn: sqlite3.Connection, conversation_id: int, quote_id: int, artisan_name: str,
                       client_name: Optional[str], amount: Optional[float]) -> None:
+    # Guard: skip if relances already exist for this conversation (idempotency)
+    existing = conn.execute(
+        "SELECT COUNT(*) FROM relances WHERE conversation_id = ?", (conversation_id,)
+    ).fetchone()[0]
+    if existing:
+        log.warning("schedule_relances: conversation %s already has %s relance(s), skipping", conversation_id, existing)
+        return
+
     now = utcnow()
     for step, delay in RELANCE_DELAYS.items():
+        scheduled_at = dt_to_db(now + delay)
         conn.execute(
             """
             INSERT INTO relances (conversation_id, quote_id, step, message, scheduled_at, status)
@@ -922,9 +931,10 @@ def schedule_relances(conn: sqlite3.Connection, conversation_id: int, quote_id: 
                 quote_id,
                 step,
                 format_relance_message(step, artisan_name, client_name, amount),
-                dt_to_db(now + delay),
+                scheduled_at,
             ),
         )
+        log.info("Scheduled relance step %s for conversation %s at %s", step, conversation_id, scheduled_at)
 
 
 def send_sms(to_number: str, body: str, from_number: str) -> tuple[bool, Optional[str], Optional[str]]:
@@ -1192,6 +1202,10 @@ def confirm_intake_to_quote(conn: sqlite3.Connection, artisan: sqlite3.Row, send
 def process_pending_relances() -> None:
     conn = get_db()
     now = dt_to_db(utcnow())
+
+    # Safety guard: only pick the EARLIEST due relance per conversation.
+    # This prevents sending multiple follow-ups in a burst if the scheduler
+    # was down and several relances became past-due simultaneously.
     pending = conn.execute(
         """
         SELECT r.id, r.step, r.message, c.id AS conversation_id, c.quote_id, cl.phone_e164 AS client_phone,
@@ -1206,9 +1220,17 @@ def process_pending_relances() -> None:
           AND q.status = 'active'
           AND sn.sms_enabled = 1
           AND r.scheduled_at <= ?
+          AND r.id = (
+              SELECT r2.id FROM relances r2
+              WHERE r2.conversation_id = r.conversation_id
+                AND r2.status = 'scheduled'
+                AND r2.scheduled_at <= ?
+              ORDER BY r2.step ASC
+              LIMIT 1
+          )
         ORDER BY r.scheduled_at ASC
         """,
-        (now,),
+        (now, now),
     ).fetchall()
 
     processed = 0
