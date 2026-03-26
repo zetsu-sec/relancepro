@@ -21,11 +21,13 @@ from typing import Optional
 import httpx
 from apscheduler.schedulers.background import BackgroundScheduler
 from dotenv import load_dotenv
-from fastapi import FastAPI, Form, HTTPException, Request, Response
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from twilio.request_validator import RequestValidator
 from twilio.rest import Client as TwilioClient
+
+from cockpit import init_cockpit, register_cockpit_routes
 
 load_dotenv()
 load_dotenv(Path(__file__).resolve().parent.parent / ".gmail-contact.env")
@@ -39,22 +41,27 @@ DB_PATH = Path(os.getenv("RELANCEPRO_DB_PATH", str(Path(__file__).parent / "rela
 DISABLE_SCHEDULER = os.getenv("RELANCEPRO_DISABLE_SCHEDULER", "0") == "1"
 ADMIN_USERNAME = os.getenv("RELANCEPRO_ADMIN_USERNAME", "")
 ADMIN_PASSWORD = os.getenv("RELANCEPRO_ADMIN_PASSWORD", "")
+SESSION_SECRET = os.getenv("RELANCEPRO_SESSION_SECRET", "") or (ADMIN_PASSWORD + "_session_hmac_key_v1" if ADMIN_PASSWORD else "")
+SESSION_MAX_AGE = int(os.getenv("RELANCEPRO_SESSION_MAX_AGE", "86400"))  # 24h default
+SESSION_COOKIE_NAME = "relancepro_session"
 GMAIL_ADDRESS = os.getenv("GMAIL_ADDRESS", "")
 GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD", "")
 STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY", "")
 STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "")
 STRIPE_PRICE_ID = os.getenv("STRIPE_PRICE_ID", "")
+STRIPE_PRICE_ID_SOLO = os.getenv("STRIPE_PRICE_ID_SOLO", "")
+STRIPE_PRICE_ID_PRO = os.getenv("STRIPE_PRICE_ID_PRO", "")
 PUBLIC_SITE_URL = os.getenv("PUBLIC_SITE_URL", "https://relancepro.app")
 APP_TITLE = "RelancePro"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("relancepro")
 
-app = FastAPI(title=APP_TITLE, version="0.5.0")
+app = FastAPI(title=APP_TITLE, version="0.7.0")
 scheduler = BackgroundScheduler(timezone="UTC")
 
 ADMIN_PROTECTED_PREFIXES = ("/app", "/api/artisans")
-ADMIN_PROTECTED_EXACT_PATHS = {"/", "/docs", "/openapi.json", "/redoc", "/api/process-relances"}
+ADMIN_PROTECTED_EXACT_PATHS = {"/docs", "/openapi.json", "/redoc", "/api/process-relances"}
 NEGATIVE_REPLY_PATTERNS = (
     r"\bpas ok\b",
     r"\bpas d accord\b",
@@ -93,9 +100,16 @@ def q(value: Optional[str]) -> str:
     return html.escape(value or "")
 
 
+def resolve_checkout_price(plan: str) -> tuple[str, str]:
+    normalized = (plan or "solo").strip().lower()
+    if normalized == "pro":
+        return STRIPE_PRICE_ID_PRO or STRIPE_PRICE_ID, "pro"
+    return STRIPE_PRICE_ID_SOLO or STRIPE_PRICE_ID, "solo"
+
+
 def normalize_text(value: str) -> str:
     text = unicodedata.normalize("NFKD", value or "").encode("ascii", "ignore").decode("ascii")
-    text = text.lower().replace("'", " ").replace("’", " ")
+    text = text.lower().replace("'", " ").replace("'", " ")
     text = re.sub(r"[^a-z0-9+]+", " ", text)
     return re.sub(r"\s+", " ", text).strip()
 
@@ -131,17 +145,17 @@ def send_lead_presentation_email(recipient_email: str, recipient_name: str = "")
     message = EmailMessage()
     message["From"] = f"RelancePro <{GMAIL_ADDRESS}>"
     message["To"] = recipient_email.strip()
-    message["Subject"] = "RelancePro — présentation et fonctionnement"
+    message["Subject"] = "RelancePro - présentation et fonctionnement"
     message.set_content(
         f"""{display_name},
 
 Merci pour votre intérêt pour RelancePro.
 
 RelancePro aide les artisans à suivre leurs devis sans CRM :
-- vous envoyez le devis sur WhatsApp
-- vous recevez un résumé clair
-- vous répondez OK
-- les SMS partent automatiquement
+- vous uploadez votre devis (photo ou PDF) sur votre espace en ligne
+- on détecte automatiquement les infos du client
+- vous validez en un clic
+- les relances SMS partent automatiquement
 - si le client répond, vous êtes notifié
 
 Pour qui :
@@ -155,7 +169,8 @@ Tarifs actuels :
 Si vous voulez tester ou voir si le flow colle à votre activité, répondez simplement à ce mail avec :
 - votre métier
 - votre volume de devis mensuel
-- et si vous préférez un test WhatsApp ou une présentation écrite
+
+On vous ouvre un accès en quelques minutes.
 
 À bientôt,
 RelancePro
@@ -168,35 +183,71 @@ https://relancepro.app
         smtp.send_message(message)
 
 
-def send_onboarding_email(recipient_email: str, recipient_name: str = "", assigned_phone: str = "") -> None:
+def send_onboarding_email(recipient_email: str, recipient_name: str = "", portal_url: str = "", assigned_phone: str = "") -> None:
     if not GMAIL_ADDRESS or not GMAIL_APP_PASSWORD:
         raise RuntimeError("Gmail delivery is not configured")
     if not recipient_email:
         raise RuntimeError("Missing recipient email")
 
     display_name = (recipient_name or "").strip() or "Bonjour"
-    phone_line = f"Votre numéro RelancePro dédié : {assigned_phone}" if assigned_phone else "Un numéro RelancePro vous sera attribué sous peu."
+
+    # WhatsApp contact line — primary intake method
+    if assigned_phone:
+        # Build wa.me link (strip the leading +)
+        wa_number = assigned_phone.lstrip("+")
+        wa_link = f"https://wa.me/{wa_number}"
+        whatsapp_line = (
+            f"📱 Votre numéro WhatsApp RelancePro : {assigned_phone}\n"
+            f"👉 Cliquez ici pour ouvrir la conversation : {wa_link}"
+        )
+    else:
+        whatsapp_line = "Votre numéro WhatsApp dédié sera assigné sous peu — on vous recontacte rapidement."
+
+    portal_line = f"🌐 Votre espace de suivi (optionnel) : {portal_url}" if portal_url else ""
+
     message = EmailMessage()
     message["From"] = f"RelancePro <{GMAIL_ADDRESS}>"
     message["To"] = recipient_email.strip()
-    message["Subject"] = "RelancePro — votre compte est activé"
+    message["Subject"] = "RelancePro - votre compte est activé — envoyez votre 1er devis par WhatsApp"
     message.set_content(
         f"""{display_name},
 
 Votre abonnement RelancePro est bien activé. Voici comment démarrer.
 
-{phone_line}
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+📱 ÉTAPE 1 : Envoyez votre devis par WhatsApp
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Comment ça marche :
-1. Envoyez votre devis (photo ou PDF) sur votre numéro WhatsApp dédié
-2. Vous recevez un résumé clair du devis à valider
-3. Répondez OK — les relances SMS partent automatiquement
-4. Si le client répond, vous êtes notifié
+{whatsapp_line}
+
+Prenez en photo votre devis (ou envoyez le PDF) directement sur ce numéro WhatsApp.
+C'est tout. Pas besoin de site, pas besoin de formulaire.
+
+RelancePro analyse automatiquement le document et vous renvoie un résumé :
+nom du client, téléphone, montant.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+✅ ÉTAPE 2 : Répondez OK pour lancer les relances
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Vérifiez le résumé, corrigez si besoin (NOM=..., TEL=..., MONTANT=...),
+puis répondez simplement OK. Les relances SMS démarrent automatiquement.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+📊 ÉTAPE 3 : Suivez vos relances (optionnel)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+{portal_line}
+Votre espace en ligne vous permet de suivre l'état de vos devis,
+voir les réponses clients et l'historique des relances.
+Il est 100% optionnel — tout se fait par WhatsApp.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 Conseils pour bien démarrer :
-- Enregistrez votre numéro RelancePro dans vos contacts
-- Envoyez un premier devis de test pour voir le parcours
-- La fréquence de relance est réglée selon votre choix à l'inscription
+- Envoyez un premier devis de test par WhatsApp pour voir le parcours
+- Vous pouvez aussi envoyer des PDFs directement
+- Si le client répond au SMS, vous êtes notifié par WhatsApp
 
 Si vous avez une question, répondez simplement à ce mail.
 
@@ -211,15 +262,75 @@ https://relancepro.app
         smtp.send_message(message)
 
 
-def assign_phone_from_pool(customer_id: int) -> Optional[str]:
-    """Assign an available phone number from the pool to a customer. Returns the phone or None."""
+def list_twilio_incoming_numbers() -> list[tuple[str, str]]:
+    """Return Twilio incoming phone numbers as normalized E.164 + label pairs."""
+    if not TWILIO_SID or not TWILIO_AUTH:
+        return []
+    try:
+        client = TwilioClient(TWILIO_SID, TWILIO_AUTH)
+        numbers = []
+        for item in client.incoming_phone_numbers.list(limit=50):
+            normalized = normalize_phone(item.phone_number, default_country="")
+            if normalized.startswith("+"):
+                numbers.append((normalized, (getattr(item, "friendly_name", "") or "").strip()))
+        return numbers
+    except Exception:
+        log.exception("Failed to list Twilio incoming numbers")
+        return []
+
+
+def sync_phone_pool_with_twilio() -> set[str]:
+    """Mirror real Twilio numbers into phone_pool and drop stale unassigned placeholders."""
+    twilio_numbers = list_twilio_incoming_numbers()
+    real_numbers = {phone for phone, _label in twilio_numbers}
+    if not real_numbers:
+        return set()
+
     conn = get_db()
     try:
-        row = conn.execute(
-            "SELECT id, phone_e164 FROM phone_pool WHERE assigned_to_customer_id IS NULL ORDER BY id LIMIT 1"
-        ).fetchone()
+        for phone, label in twilio_numbers:
+            existing = conn.execute("SELECT id FROM phone_pool WHERE phone_e164 = ?", (phone,)).fetchone()
+            clean_label = label or "Twilio"
+            if existing:
+                conn.execute("UPDATE phone_pool SET label = ? WHERE id = ?", (clean_label, existing["id"]))
+            else:
+                conn.execute(
+                    "INSERT INTO phone_pool (phone_e164, label, whatsapp_enabled, sms_enabled) VALUES (?, ?, 1, 1)",
+                    (phone, clean_label),
+                )
+
+        conn.execute(
+            "DELETE FROM phone_pool WHERE assigned_to_customer_id IS NULL AND phone_e164 NOT IN ({})".format(
+                ",".join("?" for _ in real_numbers)
+            ),
+            tuple(real_numbers),
+        )
+        conn.commit()
+        return real_numbers
+    finally:
+        conn.close()
+
+
+def assign_phone_from_pool(customer_id: int) -> Optional[str]:
+    """Assign an available real Twilio number from the pool to a customer. Returns the phone or None."""
+    real_numbers = sync_phone_pool_with_twilio()
+    conn = get_db()
+    try:
+        if real_numbers:
+            placeholders = ",".join("?" for _ in real_numbers)
+            row = conn.execute(
+                f"SELECT id, phone_e164 FROM phone_pool WHERE assigned_to_customer_id IS NULL AND phone_e164 IN ({placeholders}) ORDER BY id LIMIT 1",
+                tuple(real_numbers),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT id, phone_e164 FROM phone_pool WHERE assigned_to_customer_id IS NULL ORDER BY id LIMIT 1"
+            ).fetchone()
+
         if not row:
+            log.error("No available dedicated Twilio number for customer_id=%s", customer_id)
             return None
+
         conn.execute("UPDATE phone_pool SET assigned_to_customer_id = ? WHERE id = ?", (customer_id, row["id"]))
         conn.execute("UPDATE customers SET assigned_phone = ? WHERE id = ?", (row["phone_e164"], customer_id))
         conn.commit()
@@ -228,8 +339,13 @@ def assign_phone_from_pool(customer_id: int) -> Optional[str]:
         conn.close()
 
 
+def generate_portal_token() -> str:
+    """Generate a secure URL-safe token for artisan portal access."""
+    return secrets.token_urlsafe(32)
+
+
 def activate_customer(customer_id: int) -> dict:
-    """Activate a customer after successful payment: assign phone, create artisan, send onboarding email."""
+    """Activate a customer after successful payment: assign phone, create artisan, generate portal token, send onboarding email."""
     conn = get_db()
     try:
         cust = conn.execute("SELECT * FROM customers WHERE id = ?", (customer_id,)).fetchone()
@@ -247,13 +363,18 @@ def activate_customer(customer_id: int) -> dict:
         conn.close()
 
     assigned_phone = assign_phone_from_pool(customer_id)
+    if not assigned_phone:
+        log.warning("Customer %s paid successfully but no dedicated number is available - portal still usable", customer_id)
+
+    # Generate portal token
+    portal_token = generate_portal_token()
 
     # Create matching artisan record for the existing quote/relance flow
     conn = get_db()
     try:
         cursor = conn.execute(
-            "INSERT INTO artisans (name, business_name, phone, whatsapp_phone, email, plan) VALUES (?, ?, ?, ?, ?, 'solo')",
-            (cust["name"], cust["company"] or "", cust["phone"] or "", cust["phone"] or "", cust["email"]),
+            "INSERT INTO artisans (name, business_name, phone, whatsapp_phone, email, plan, portal_token) VALUES (?, ?, ?, ?, ?, 'solo', ?)",
+            (cust["name"], cust["company"] or "", cust["phone"] or "", cust["phone"] or "", cust["email"], portal_token),
         )
         artisan_id = cursor.lastrowid
         conn.execute("UPDATE customers SET artisan_id = ? WHERE id = ?", (artisan_id, customer_id))
@@ -268,22 +389,25 @@ def activate_customer(customer_id: int) -> dict:
     finally:
         conn.close()
 
+    portal_url = f"{PUBLIC_SITE_URL}/my/{portal_token}"
+
     try:
         send_onboarding_email(
             recipient_email=cust["email"],
             recipient_name=cust["name"],
+            portal_url=portal_url,
             assigned_phone=assigned_phone or "",
         )
     except Exception:
         log.exception("Onboarding email failed for customer_id=%s", customer_id)
 
-    return {"status": "activated", "customer_id": customer_id, "assigned_phone": assigned_phone}
+    return {"status": "activated", "customer_id": customer_id, "assigned_phone": assigned_phone, "portal_token": portal_token, "portal_url": portal_url}
 
 
 def verify_stripe_signature(payload: bytes, sig_header: str) -> Optional[dict]:
     """Verify Stripe webhook signature and return parsed event, or None if invalid."""
     if not STRIPE_WEBHOOK_SECRET:
-        log.warning("STRIPE_WEBHOOK_SECRET not set — cannot verify webhook")
+        log.warning("STRIPE_WEBHOOK_SECRET not set - cannot verify webhook")
         return None
     elements = {}
     for item in sig_header.split(","):
@@ -302,7 +426,7 @@ def verify_stripe_signature(payload: bytes, sig_header: str) -> Optional[dict]:
 
 def fmt_eur(amount: Optional[float]) -> str:
     if amount is None:
-        return "—"
+        return "-"
     return f"{amount:,.2f} €".replace(",", " ")
 
 
@@ -494,12 +618,15 @@ def init_db() -> None:
 
     ensure_column(conn, 'artisans', 'business_name', 'business_name TEXT')
     ensure_column(conn, 'artisans', 'whatsapp_phone', 'whatsapp_phone TEXT')
+    ensure_column(conn, 'artisans', 'portal_token', 'portal_token TEXT')
     ensure_column(conn, 'sender_numbers', 'whatsapp_enabled', 'whatsapp_enabled INTEGER NOT NULL DEFAULT 1')
     ensure_column(conn, 'sender_numbers', 'sms_enabled', 'sms_enabled INTEGER NOT NULL DEFAULT 1')
     ensure_column(conn, 'messages', 'channel', "channel TEXT NOT NULL DEFAULT 'sms'")
     ensure_column(conn, 'leads', 'email_status', "email_status TEXT NOT NULL DEFAULT 'pending'")
     ensure_column(conn, 'leads', 'email_sent_at', 'email_sent_at TEXT')
     ensure_column(conn, 'leads', 'email_error', 'email_error TEXT')
+    ensure_column(conn, 'clients', 'sms_opt_out', 'sms_opt_out INTEGER NOT NULL DEFAULT 0')
+    ensure_column(conn, 'intake_sessions', 'source_channel', "source_channel TEXT NOT NULL DEFAULT 'whatsapp'")
 
     artisan_columns = {row['name'] for row in conn.execute("PRAGMA table_info(artisans)").fetchall()}
     if 'whatsapp' in artisan_columns:
@@ -510,12 +637,20 @@ def init_db() -> None:
     log.info("Database initialized at %s", DB_PATH)
 
 
+SMS_OPT_OUT_FOOTER = "\nSTOP pour ne plus recevoir de messages."
+
 RELANCE_TEMPLATES = {
-    1: "Bonjour {client_name}, je reviens vers vous suite au devis envoyé par {artisan_name}. Souhaitez-vous que nous avancions sur votre projet ?",
-    2: "Bonjour {client_name}, je me permets une relance concernant votre devis {amount}. Si vous le souhaitez, nous pouvons vous rappeler pour faire le point.",
-    3: "Bonjour {client_name}, nous restons disponibles pour votre projet. Si vous souhaitez confirmer le devis, nous pouvons organiser la suite rapidement.",
-    4: "Bonjour {client_name}, dernier message concernant votre devis. Si le projet est toujours d'actualité, répondez simplement à ce SMS et nous revenons vers vous."
+    1: "Bonjour {client_name}, je reviens vers vous suite au devis envoyé par {artisan_name}. Souhaitez-vous que nous avancions sur votre projet ?" + SMS_OPT_OUT_FOOTER,
+    2: "Bonjour {client_name}, je me permets une relance concernant votre devis {amount}. Si vous le souhaitez, nous pouvons vous rappeler pour faire le point." + SMS_OPT_OUT_FOOTER,
+    3: "Bonjour {client_name}, nous restons disponibles pour votre projet. Si vous souhaitez confirmer le devis, nous pouvons organiser la suite rapidement." + SMS_OPT_OUT_FOOTER,
+    4: "Bonjour {client_name}, dernier message concernant votre devis. Si le projet est toujours d'actualité, répondez simplement à ce SMS et nous revenons vers vous." + SMS_OPT_OUT_FOOTER,
 }
+
+# Quiet hours for France: don't send SMS before 8h or after 20h (Paris time)
+FR_QUIET_HOUR_START = 20  # 20:00
+FR_QUIET_HOUR_END = 8     # 08:00
+
+STOP_PATTERNS = (r"\bstop\b", r"\bse desinscrire\b", r"\bdesinscription\b", r"\bdesabonner\b")
 
 RELANCE_DELAYS = {
     1: timedelta(days=2),
@@ -575,7 +710,8 @@ def parse_basic_auth_header(authorization_header: str) -> tuple[str, str] | None
     return username, password
 
 
-def is_admin_authenticated(request: Request) -> bool:
+def is_admin_authenticated_basic(request: Request) -> bool:
+    """Check Basic Auth credentials (fallback for API calls)."""
     creds = parse_basic_auth_header(request.headers.get("Authorization", ""))
     if not creds:
         return False
@@ -583,11 +719,67 @@ def is_admin_authenticated(request: Request) -> bool:
     return secrets.compare_digest(username, ADMIN_USERNAME) and secrets.compare_digest(password, ADMIN_PASSWORD)
 
 
-def admin_unauthorized_response(path: str, detail: str, status_code: int) -> Response:
-    headers = {"WWW-Authenticate": 'Basic realm="RelancePro Admin"'}
+def _sign_session(payload: str) -> str:
+    """HMAC-sign a session payload. Returns 'payload.signature'."""
+    sig = hmac.new(SESSION_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def _verify_session(token: str) -> Optional[str]:
+    """Verify a signed session token. Returns payload if valid, None otherwise."""
+    if not token or "." not in token:
+        return None
+    parts = token.rsplit(".", 1)
+    if len(parts) != 2:
+        return None
+    payload, signature = parts
+    expected = hmac.new(SESSION_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        return None
+    # Check expiry
+    try:
+        data = json.loads(base64.urlsafe_b64decode(payload + "==").decode())
+        issued_at = data.get("iat", 0)
+        if (datetime.now(timezone.utc).timestamp() - issued_at) > SESSION_MAX_AGE:
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+def create_session_token(username: str) -> str:
+    """Create a signed session cookie value for the given admin user."""
+    payload_data = {
+        "sub": username,
+        "iat": int(datetime.now(timezone.utc).timestamp()),
+    }
+    payload = base64.urlsafe_b64encode(json.dumps(payload_data).encode()).rstrip(b"=").decode()
+    return _sign_session(payload)
+
+
+def is_admin_authenticated_session(request: Request) -> bool:
+    """Check if the request has a valid session cookie."""
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        return None
+    return _verify_session(token) is not None
+
+
+def is_admin_authenticated(request: Request) -> bool:
+    """Check admin auth via session cookie OR Basic Auth (fallback for API)."""
+    if is_admin_authenticated_session(request):
+        return True
+    return is_admin_authenticated_basic(request)
+
+
+def admin_unauthorized_response(request: Request, path: str, detail: str, status_code: int) -> Response:
+    # For API endpoints, return JSON 401 with Basic Auth header for programmatic access
     if path.startswith("/api/"):
+        headers = {"WWW-Authenticate": 'Basic realm="RelancePro Admin"'}
         return JSONResponse({"detail": detail}, status_code=status_code, headers=headers)
-    return PlainTextResponse(detail, status_code=status_code, headers=headers)
+    # For HTML pages (/app/*), redirect to login page
+    login_url = f"/app/login?next={path}"
+    return RedirectResponse(url=login_url, status_code=302)
 
 
 def twilio_validation_headers(validation_state: str) -> dict[str, str]:
@@ -1044,7 +1236,7 @@ def notify_artisan_reply(conversation: sqlite3.Row, inbound_body: str, reply_typ
         f"Client: {conversation['client_name'] or conversation['client_phone']}\n"
         f"Type: {reply_labels.get(reply_type, 'à traiter')}\n"
         f"Statut: {status_labels.get(quote_status, quote_status)}\n"
-        f"Message: {inbound_body.strip() or '—'}"
+        f"Message: {inbound_body.strip() or '-'}"
     )
 
     ok, _, _ = send_whatsapp(artisan_target, message, conversation["sender_phone"])
@@ -1058,7 +1250,20 @@ def handle_inbound_sms_reply(from_number: str, to_number: str, body: str, messag
     client_phone = normalize_phone(from_number)
     sender_phone = normalize_phone(to_number, default_country="")
 
+    # Handle STOP / opt-out
+    normalized_body = normalize_text(body)
+    if any(re.search(p, normalized_body) for p in STOP_PATTERNS):
+        conn = get_db()
+        handled = handle_stop_request(conn, client_phone)
+        conn.close()
+        log.info("STOP request from %s: opt_out=%s", client_phone, handled)
+        return {"matched": True, "action": "opt_out", "client_phone": client_phone}
+
     conn = get_db()
+
+    # First try to match an active conversation (normal case).
+    # If none found, fall back to the most recent 'replied' conversation
+    # for the same client+sender pair so follow-up messages are not lost.
     conversation = conn.execute(
         """
         SELECT c.*, q.id AS quote_id, q.status AS quote_status, cl.name AS client_name, cl.phone_e164 AS client_phone,
@@ -1068,10 +1273,10 @@ def handle_inbound_sms_reply(from_number: str, to_number: str, body: str, messag
         JOIN clients cl ON cl.id = c.client_id
         JOIN artisans a ON a.id = c.artisan_id
         JOIN sender_numbers sn ON sn.id = c.sender_number_id
-        WHERE c.status = 'active'
+        WHERE c.status IN ('active', 'replied')
           AND cl.phone_e164 = ?
           AND sn.phone_e164 = ?
-        ORDER BY c.id DESC
+        ORDER BY CASE c.status WHEN 'active' THEN 0 ELSE 1 END, c.id DESC
         LIMIT 1
         """,
         (client_phone, sender_phone),
@@ -1085,25 +1290,39 @@ def handle_inbound_sms_reply(from_number: str, to_number: str, body: str, messag
     record_message(conn, conversation["id"], "inbound", "sms", client_phone, sender_phone, body, message_sid, "received")
 
     reply_type = classify_reply(body)
-    quote_status = "replied"
-    if reply_type == "positive":
-        quote_status = "converted"
-    elif reply_type == "negative":
-        quote_status = "lost"
+    is_first_reply = conversation["status"] == "active"
 
     now = dt_to_db(utcnow())
     conn.execute(
-        "UPDATE conversations SET last_inbound_at = ?, status = 'closed' WHERE id = ?",
+        "UPDATE conversations SET last_inbound_at = ? WHERE id = ?",
         (now, conversation["id"]),
     )
-    conn.execute(
-        "UPDATE quotes SET status = ?, last_reply_at = ? WHERE id = ?",
-        (quote_status, now, conversation["quote_id"]),
-    )
-    conn.execute(
-        "UPDATE relances SET status = 'cancelled' WHERE conversation_id = ? AND status IN ('scheduled', 'processing')",
-        (conversation["id"],),
-    )
+
+    if is_first_reply:
+        # First reply: transition conversation to 'replied', update quote, cancel relances
+        quote_status = "replied"
+        if reply_type == "positive":
+            quote_status = "converted"
+        elif reply_type == "negative":
+            quote_status = "lost"
+
+        conn.execute(
+            "UPDATE conversations SET status = 'replied' WHERE id = ?",
+            (conversation["id"],),
+        )
+        conn.execute(
+            "UPDATE quotes SET status = ?, last_reply_at = ? WHERE id = ?",
+            (quote_status, now, conversation["quote_id"]),
+        )
+        conn.execute(
+            "UPDATE relances SET status = 'cancelled' WHERE conversation_id = ? AND status IN ('scheduled', 'processing')",
+            (conversation["id"],),
+        )
+    else:
+        # Follow-up reply on already-replied conversation: keep existing quote status
+        quote_status = conversation["quote_status"]
+        log.info("Follow-up reply on conversation %s (already %s)", conversation["id"], conversation["status"])
+
     conn.commit()
     conn.close()
 
@@ -1199,7 +1418,55 @@ def confirm_intake_to_quote(conn: sqlite3.Connection, artisan: sqlite3.Row, send
     return created
 
 
+def is_fr_quiet_hours() -> bool:
+    """Check if current time in France is within quiet hours (20h-8h). French law-inspired SMS courtesy."""
+    try:
+        from zoneinfo import ZoneInfo
+        paris_now = datetime.now(ZoneInfo("Europe/Paris"))
+        return paris_now.hour >= FR_QUIET_HOUR_START or paris_now.hour < FR_QUIET_HOUR_END
+    except Exception:
+        return False
+
+
+def is_client_opted_out(conn: sqlite3.Connection, client_phone: str) -> bool:
+    """Check if client has opted out of SMS."""
+    row = conn.execute(
+        "SELECT sms_opt_out FROM clients WHERE phone_e164 = ? AND sms_opt_out = 1 LIMIT 1",
+        (client_phone,),
+    ).fetchone()
+    return row is not None
+
+
+def handle_stop_request(conn: sqlite3.Connection, client_phone: str) -> bool:
+    """Mark a client as opted-out. Returns True if updated."""
+    updated = conn.execute(
+        "UPDATE clients SET sms_opt_out = 1 WHERE phone_e164 = ?",
+        (client_phone,),
+    ).rowcount
+    if updated:
+        # Cancel all pending relances for this client
+        conn.execute(
+            """
+            UPDATE relances SET status = 'cancelled', error_message = 'client_opted_out'
+            WHERE status IN ('scheduled', 'processing')
+              AND conversation_id IN (
+                SELECT c.id FROM conversations c
+                JOIN clients cl ON cl.id = c.client_id
+                WHERE cl.phone_e164 = ?
+              )
+            """,
+            (client_phone,),
+        )
+        conn.commit()
+    return updated > 0
+
+
 def process_pending_relances() -> None:
+    # Skip if French quiet hours
+    if is_fr_quiet_hours():
+        log.info("Skipping relance processing - French quiet hours (20h-8h)")
+        return
+
     conn = get_db()
     now = dt_to_db(utcnow())
 
@@ -1241,6 +1508,14 @@ def process_pending_relances() -> None:
             (row["id"],),
         ).rowcount
         if not claimed:
+            continue
+
+        # Check opt-out before sending
+        if is_client_opted_out(conn, row["client_phone"]):
+            conn.execute(
+                "UPDATE relances SET status = 'cancelled', error_message = ? WHERE id = ?",
+                ("client_opted_out", row["id"]),
+            )
             continue
 
         duplicate = conn.execute(
@@ -1289,7 +1564,7 @@ def process_pending_relances() -> None:
 def fetch_artisans(conn: sqlite3.Connection):
     return conn.execute(
         """
-        SELECT a.*,
+        SELECT a.*, a.portal_token,
                (SELECT COUNT(*) FROM sender_numbers sn WHERE sn.artisan_id = a.id AND sn.is_active = 1) AS sender_count,
                (SELECT COUNT(*) FROM quotes q WHERE q.artisan_id = a.id) AS quote_count,
                (SELECT COUNT(*) FROM quotes q WHERE q.artisan_id = a.id AND q.status = 'converted') AS converted_count,
@@ -1445,204 +1720,214 @@ def layout(title: str, body: str) -> HTMLResponse:
 
 @app.middleware("http")
 async def admin_auth_middleware(request: Request, call_next):
-    if is_admin_protected_path(request.url.path):
+    path = request.url.path
+    # Login/logout pages are always accessible (no auth required)
+    if path in ("/app/login", "/app/logout"):
+        return await call_next(request)
+    if is_admin_protected_path(path):
         if not is_admin_auth_configured():
-            return admin_unauthorized_response(request.url.path, "Admin authentication is not configured", 503)
+            return admin_unauthorized_response(request, path, "Admin authentication is not configured", 503)
         if not is_admin_authenticated(request):
-            return admin_unauthorized_response(request.url.path, "Authentication required", 401)
+            return admin_unauthorized_response(request, path, "Authentication required", 401)
     return await call_next(request)
+
+
+# --- Initialize and register cockpit routes ---
+init_cockpit(
+    get_db_fn=get_db,
+    generate_portal_token_fn=generate_portal_token,
+    normalize_phone_fn=normalize_phone,
+    assign_phone_from_pool_fn=assign_phone_from_pool,
+    sync_phone_pool_with_twilio_fn=sync_phone_pool_with_twilio,
+    public_site_url=PUBLIC_SITE_URL,
+)
+register_cockpit_routes(app)
+
+
+@app.get("/app/login", response_class=HTMLResponse)
+async def admin_login_page(request: Request, next: str = "/app", error: str = ""):
+    """Admin login page with username/password form."""
+    # If already authenticated, redirect straight to the dashboard
+    if is_admin_authenticated(request):
+        return RedirectResponse(url=next or "/app", status_code=302)
+
+    error_html = ""
+    if error:
+        error_html = '<div class="alert alert-error">Identifiant ou mot de passe incorrect.</div>'
+
+    content = f"""<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RelancePro — Connexion admin</title>
+<style>
+:root {{
+    --bg: #f1f5f9; --surface: #ffffff; --line: #e2e8f0; --text: #0f172a;
+    --muted: #64748b; --primary: #2563eb; --primary-dark: #1e3a8a;
+    --danger: #dc2626; --red-bg: #fef2f2;
+}}
+* {{ box-sizing: border-box; }}
+body {{ margin:0; font-family:Inter,-apple-system,sans-serif; background:var(--bg); color:var(--text); display:flex; align-items:center; justify-content:center; min-height:100vh; }}
+.login-card {{ background:var(--surface); border:1px solid var(--line); border-radius:20px; padding:40px 36px; width:min(420px,calc(100% - 32px)); box-shadow:0 10px 40px rgba(0,0,0,.06); }}
+.login-card h1 {{ margin:0 0 6px; font-size:1.6rem; text-align:center; }}
+.login-card .subtitle {{ text-align:center; color:var(--muted); margin-bottom:24px; font-size:0.95rem; }}
+.login-card form {{ display:grid; gap:16px; }}
+.login-card label {{ font-weight:600; font-size:0.9rem; display:block; margin-bottom:4px; }}
+.login-card input {{ width:100%; border:1px solid #cbd5e1; border-radius:12px; padding:12px 14px; font:inherit; background:#fff; color:var(--text); }}
+.login-card input:focus {{ outline:none; border-color:var(--primary); box-shadow:0 0 0 3px rgba(37,99,235,.12); }}
+.btn-login {{ display:flex; align-items:center; justify-content:center; width:100%; min-height:48px; border-radius:12px; border:none; background:linear-gradient(135deg,var(--primary),var(--primary-dark)); color:#fff; font-weight:700; font-size:1rem; cursor:pointer; }}
+.btn-login:hover {{ opacity:.92; }}
+.alert {{ padding:12px 16px; border-radius:10px; margin-bottom:14px; font-weight:500; }}
+.alert-error {{ background:var(--red-bg); color:#991b1b; }}
+.brand {{ text-align:center; margin-bottom:20px; font-size:2rem; }}
+</style>
+</head>
+<body>
+<div class="login-card">
+    <div class="brand">⚡</div>
+    <h1>RelancePro</h1>
+    <p class="subtitle">Connexion au tableau de bord admin</p>
+    {error_html}
+    <form method="post" action="/app/login">
+        <input type="hidden" name="next" value="{q(next or '/app')}">
+        <div>
+            <label for="username">Identifiant</label>
+            <input id="username" name="username" type="text" autocomplete="username" required autofocus>
+        </div>
+        <div>
+            <label for="password">Mot de passe</label>
+            <input id="password" name="password" type="password" autocomplete="current-password" required>
+        </div>
+        <button class="btn-login" type="submit">Se connecter</button>
+    </form>
+</div>
+</body>
+</html>"""
+    return HTMLResponse(content)
+
+
+@app.post("/app/login")
+async def admin_login_submit(
+    username: str = Form(...),
+    password: str = Form(...),
+    next: str = Form("/app"),
+):
+    """Validate credentials and set session cookie."""
+    if not is_admin_auth_configured():
+        return RedirectResponse(url="/app/login?error=1&next=" + (next or "/app"), status_code=302)
+
+    if secrets.compare_digest(username, ADMIN_USERNAME) and secrets.compare_digest(password, ADMIN_PASSWORD):
+        token = create_session_token(username)
+        # Sanitize redirect target — only allow internal paths
+        redirect_to = next if next and next.startswith("/") else "/app"
+        response = RedirectResponse(url=redirect_to, status_code=303)
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=token,
+            max_age=SESSION_MAX_AGE,
+            httponly=True,
+            samesite="lax",
+            secure=False,  # Allow HTTP for local dev; Netlify adds HTTPS
+            path="/",
+        )
+        return response
+    else:
+        return RedirectResponse(url=f"/app/login?error=1&next={next or '/app'}", status_code=302)
+
+
+@app.get("/app/logout")
+async def admin_logout(request: Request):
+    """Clear session cookie and redirect to login."""
+    response = RedirectResponse(url="/app/login", status_code=302)
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return response
 
 
 @app.get("/", response_class=HTMLResponse)
 async def home():
-    conn = get_db()
-    artisans = fetch_artisans(conn)
-    leads, total_leads = fetch_recent_leads(conn, limit=8)
-    conn.close()
-
-    artisan_cards = "".join(
-        f"""
-        <article class='card'>
-            <h3>{q(a['business_name'] or a['name'])}</h3>
-            <p class='muted'>{q(a['name'])} · {q(a['metier'] or 'Métier non renseigné')}</p>
-            <p class='small'>WhatsApp artisan: {q(a['whatsapp_phone'] or a['phone'] or 'non renseigné')}</p>
-            <p class='small'>{a['sender_count']} numéro(x) dédié(s) · {a['quote_count']} devis · {a['pending_intakes']} devis en attente de OK</p>
-            <div class='actions' style='margin-top:14px;'>
-                <a class='btn btn-secondary' href='/app/artisans/{a['id']}'>Ouvrir la fiche</a>
-            </div>
-        </article>
-        """
-        for a in artisans
-    ) or "<article class='card'><p class='muted'>Aucun artisan créé pour l’instant.</p></article>"
-
-    lead_rows = "".join(
-        f"<tr><td>{q(lead['name'] or '—')}</td><td>{q(lead['company'] or '—')}</td><td>{q(lead['email'] or '—')}</td><td>{q(lead['volume'] or '—')}</td><td>{q(lead['created_at'] or '—')}</td></tr>"
-        for lead in leads
-    ) or "<tr><td colspan='5' class='small'>Aucun lead capté pour l’instant.</td></tr>"
-
-    body = f"""
-    <div class='topbar'>
-        <div>
-            <div class='brand'>RelancePro — Admin interne</div>
-            <div class='muted'>Produit simplifié: l’artisan donne son numéro, envoie ses devis sur son WhatsApp dédié, puis répond OK.</div>
-        </div>
-        <div class='actions'>
-            <a class='btn btn-secondary' href='/docs'>API docs</a>
-            <a class='btn btn-secondary' href='/app/leads'>Leads ({total_leads})</a>
-            <a class='btn btn-primary' href='/app'>Console</a>
-        </div>
-    </div>
-
-    <div class='grid grid-3' style='margin-bottom:24px;'>
-        <section class='card'><div class='stat'>{len(artisans)}</div><div class='muted'>Artisans créés</div></section>
-        <section class='card'><div class='stat'>{total_leads}</div><div class='muted'>Leads captés depuis la landing</div></section>
-        <section class='card'><div class='stat'>{sum(a['pending_intakes'] for a in artisans) if artisans else 0}</div><div class='muted'>Devis WhatsApp en attente de OK</div></section>
-    </div>
-
-    <div class='grid grid-2'>
-        <section class='card'>
-            <h2>Créer un artisan</h2>
-            <form method='post' action='/app/artisans'>
-                <div class='two'>
-                    <input name='name' placeholder='Nom du contact' required>
-                    <input name='business_name' placeholder='Nom de l’entreprise'>
-                </div>
-                <div class='two'>
-                    <input name='phone' placeholder='Téléphone artisan'>
-                    <input name='whatsapp_phone' placeholder='Numéro WhatsApp artisan'>
-                </div>
-                <div class='two'>
-                    <input name='email' placeholder='Email' type='email'>
-                    <input name='metier' placeholder='Métier'>
-                </div>
-                <button class='btn btn-primary' type='submit'>Créer l’artisan</button>
-            </form>
-        </section>
-
-        <section class='card'>
-            <h2>Flow terrain</h2>
-            <p>1. L’artisan est enregistré avec son numéro perso.</p>
-            <p>2. On lui assigne un numéro dédié Twilio activé en WhatsApp + SMS.</p>
-            <p>3. Il envoie une photo/PDF du devis à ce numéro WhatsApp.</p>
-            <p>4. RelancePro détecte les infos, lui renvoie un résumé, puis attend <span class='code'>OK</span>.</p>
-            <p>5. Après OK, les relances SMS partent depuis ce même numéro dédié.</p>
-        </section>
-    </div>
-
-    <section style='margin-top:24px;'>
-        <div class='topbar' style='margin-bottom:14px;'>
-            <h2 style='margin:0;'>Leads récents</h2>
-            <a class='btn btn-secondary' href='/app/leads'>Voir tous les leads</a>
-        </div>
-        <div class='card'>
-            <table>
-                <thead><tr><th>Nom</th><th>Entreprise</th><th>Email</th><th>Volume</th><th>Créé le</th></tr></thead>
-                <tbody>{lead_rows}</tbody>
-            </table>
-        </div>
-    </section>
-
-    <section style='margin-top:24px;'>
-        <h2 style='margin-bottom:14px;'>Artisans</h2>
-        <div class='grid grid-2'>
-            {artisan_cards}
-        </div>
-    </section>
-    """
-    return layout("RelancePro", body)
-
-
-@app.get("/app", response_class=HTMLResponse)
-async def app_console():
-    return await home()
-
-
-@app.get("/app/leads", response_class=HTMLResponse)
-async def leads_dashboard():
-    conn = get_db()
-    leads, total_leads = fetch_recent_leads(conn, limit=200)
-    conn.close()
-
-    lead_rows = "".join(
-        f"""
-        <tr>
-            <td>{q(lead['created_at'] or '—')}</td>
-            <td>{q(lead['name'] or '—')}<br><span class='small'>{q(lead['company'] or '—')}</span></td>
-            <td>{q(lead['email'] or '—')}<br><span class='small'>{q(lead['phone'] or '—')}</span></td>
-            <td>{q(lead['metier'] or '—')}<br><span class='small'>{q(lead['volume'] or '—')}</span></td>
-            <td>{q(lead['message'] or '—')}</td>
-        </tr>
-        """
-        for lead in leads
-    ) or "<tr><td colspan='5' class='small'>Aucun lead capté pour l’instant.</td></tr>"
-
-    body = f"""
-    <div class='topbar'>
-        <div>
-            <div class='brand'>Leads RelancePro</div>
-            <div class='muted'>{total_leads} lead(s) captés depuis la landing.</div>
-        </div>
-        <div class='actions'>
-            <a class='btn btn-secondary' href='/app'>Retour à la console</a>
-            <a class='btn btn-primary' href='/docs'>API docs</a>
-        </div>
-    </div>
-
-    <div class='card'>
-        <table>
-            <thead><tr><th>Créé le</th><th>Contact</th><th>Coordonnées</th><th>Qualification</th><th>Message</th></tr></thead>
-            <tbody>{lead_rows}</tbody>
-        </table>
-    </div>
-    """
-    return layout("RelancePro — Leads", body)
+    """Root redirects to the cockpit dashboard."""
+    return RedirectResponse(url="/app", status_code=302)
 
 
 @app.get("/app/artisans/{artisan_id}", response_class=HTMLResponse)
 async def artisan_dashboard(artisan_id: int):
     conn = get_db()
     artisan, sender_numbers, quotes, replies, intakes, stats = fetch_artisan_dashboard(conn, artisan_id)
+
+    # Also fetch customer info linked to this artisan
+    customer = conn.execute(
+        "SELECT * FROM customers WHERE artisan_id = ?", (artisan_id,)
+    ).fetchone()
     conn.close()
 
     sender_rows = "".join(
-        f"<tr><td>{q(sn['phone_e164'])}</td><td>{q(sn['label'] or '—')}</td><td>{'Oui' if sn['whatsapp_enabled'] else 'Non'}</td><td>{'Oui' if sn['sms_enabled'] else 'Non'}</td></tr>"
+        f"<tr><td class='mono'>{q(sn['phone_e164'])}</td><td>{q(sn['label'] or '-')}</td><td>{'✅' if sn['whatsapp_enabled'] else '❌'}</td><td>{'✅' if sn['sms_enabled'] else '❌'}</td></tr>"
         for sn in sender_numbers
     ) or "<tr><td colspan='4' class='small'>Aucun numéro dédié.</td></tr>"
 
     quote_rows = "".join(
-        f"<tr><td>#{row['id']}</td><td>{q(row['client_name'])}<br><span class='small'>{q(row['client_phone'])}</span></td><td>{fmt_eur(row['amount'])}</td><td>{q(row['sender_phone'])}</td><td>{q(row['status'])}</td></tr>"
+        f"<tr><td>#{row['id']}</td><td>{q(row['client_name'])}<br><span class='small'>{q(row['client_phone'])}</span></td><td>{fmt_eur(row['amount'])}</td><td class='mono'>{q(row['sender_phone'])}</td><td><span class='pill'>{q(row['status'])}</span></td></tr>"
         for row in quotes
     ) or "<tr><td colspan='5' class='small'>Aucun devis.</td></tr>"
 
     reply_rows = "".join(
-        f"<tr><td>#{row['quote_id']}</td><td>{q(row['client_name'])}</td><td>{q(row['sender_phone'])}</td><td>{q(row['body'])}</td><td>{q(row['quote_status'])}</td></tr>"
+        f"<tr><td>#{row['quote_id']}</td><td>{q(row['client_name'])}</td><td class='mono'>{q(row['sender_phone'])}</td><td>{q(row['body'][:120])}</td><td><span class='pill'>{q(row['quote_status'])}</span></td></tr>"
         for row in replies
     ) or "<tr><td colspan='5' class='small'>Aucune réponse SMS.</td></tr>"
 
     intake_rows = "".join(
-        f"<tr><td>#{row['id']}</td><td>{q(row['sender_phone'])}</td><td>{q(row['client_name'] or '—')}<br><span class='small'>{q(row['client_phone'] or '—')}</span></td><td>{fmt_eur(row['amount'])}</td><td>{q(row['status'])}</td></tr>"
+        f"<tr><td>#{row['id']}</td><td class='mono'>{q(row['sender_phone'])}</td><td>{q(row['client_name'] or '-')}<br><span class='small'>{q(row['client_phone'] or '-')}</span></td><td>{fmt_eur(row['amount'])}</td><td><span class='pill'>{q(row['status'])}</span></td></tr>"
         for row in intakes
     ) or "<tr><td colspan='5' class='small'>Aucun intake WhatsApp.</td></tr>"
 
+    _ptok = artisan['portal_token'] if 'portal_token' in artisan.keys() and artisan['portal_token'] else None
+    if _ptok:
+        _portal_info = f"<p class='small'>🔗 Portail: <a href='/my/{_ptok}' target='_blank'>{PUBLIC_SITE_URL}/my/{_ptok[:16]}...</a></p>"
+        _portal_btn = f"<a class='btn btn-secondary' href='/my/{_ptok}' target='_blank'>Voir portail</a>"
+        _regen_btn = (
+            "<form method='post' action='/api/artisans/" + str(artisan_id) + "/portal-token' style='display:inline' "
+            """onsubmit="return confirm('Régénérer le token ?')">"""
+            "<button class='btn btn-secondary' type='submit'>🔄 Token</button></form>"
+        )
+    else:
+        _portal_info = f"<p class='small' style='color:#d97706;'>⚠️ Pas de token portail</p>"
+        _portal_btn = f"<form method='post' action='/api/artisans/{artisan_id}/portal-token' style='display:inline'><button class='btn btn-primary' type='submit'>Générer token portail</button></form>"
+        _regen_btn = ""
+
+    _cust_info = ""
+    if customer:
+        _cust_info = f"""
+        <p class='small'>
+            Client #{customer['id']}: {q(customer['name'])} · {q(customer['email'])} · Statut: {q(customer['status'])} · N° assigné: {q(customer['assigned_phone'] or '—')}
+            {(' · Stripe: ' + q(customer['stripe_subscription_id'])) if customer['stripe_subscription_id'] else ''}
+        </p>"""
+
     body = f"""
-    <div class='topbar'>
+    <div style='display:flex;justify-content:space-between;align-items:start;gap:16px;flex-wrap:wrap;margin-bottom:20px'>
         <div>
-            <div class='brand'>{q(artisan['business_name'] or artisan['name'])}</div>
-            <div class='muted'>Téléphone: {q(artisan['phone'] or '—')} · WhatsApp: {q(artisan['whatsapp_phone'] or '—')} · Métier: {q(artisan['metier'] or '—')}</div>
+            <h1 style='margin:0'>{q(artisan['business_name'] or artisan['name'])}</h1>
+            <p class='muted' style='margin:4px 0'>
+                {q(artisan['name'])} · {q(artisan['metier'] or 'Métier non renseigné')} ·
+                📞 {q(artisan['phone'] or '—')} · 📧 {q(artisan['email'] or '—')}
+            </p>
+            {_portal_info}
+            {_cust_info}
         </div>
         <div class='actions'>
-            <a class='btn btn-secondary' href='/app'>Retour</a>
-            <a class='btn btn-primary' href='/docs'>API docs</a>
+            <a class='btn btn-secondary' href='/app'>← Cockpit</a>
+            {_portal_btn}
+            {_regen_btn}
         </div>
     </div>
 
-    <div class='grid grid-3'>
+    <div class='grid grid-3' style='margin-bottom:20px'>
         <section class='card'><div class='stat'>{stats['total_quotes'] or 0}</div><div class='muted'>Devis total</div></section>
         <section class='card'><div class='stat'>{stats['active_quotes'] or 0}</div><div class='muted'>Devis actifs</div></section>
         <section class='card'><div class='stat'>{fmt_eur(stats['recovered_revenue'] or 0)}</div><div class='muted'>Montant converti</div></section>
     </div>
 
-    <div class='grid grid-2' style='margin-top:24px;'>
+    <div class='grid grid-2'>
         <section class='card'>
             <h2>Assigner un numéro dédié</h2>
             <form method='post' action='/app/artisans/{artisan_id}/sender-numbers'>
@@ -1672,36 +1957,36 @@ async def artisan_dashboard(artisan_id: int):
                 <textarea name='description' placeholder='Description'></textarea>
                 <button class='btn btn-secondary' type='submit'>Créer en manuel</button>
             </form>
-            <p class='small'>En prod, l’artisan ne passe pas ici. Ce bloc sert juste de backoffice / secours.</p>
+            <p class='small'>Backoffice / secours uniquement. L'artisan envoie normalement ses devis par WhatsApp.</p>
         </section>
     </div>
 
-    <div class='grid grid-2' style='margin-top:24px;'>
+    <div class='grid grid-2' style='margin-top:20px;'>
         <section class='card'>
-            <h2>Intakes WhatsApp</h2>
+            <h2>Intakes (WhatsApp & Web)</h2>
             <table>
-                <thead><tr><th>ID</th><th>Numéro dédié</th><th>Client détecté</th><th>Montant</th><th>Statut</th></tr></thead>
+                <thead><tr><th>ID</th><th>N° dédié</th><th>Client détecté</th><th>Montant</th><th>Statut</th></tr></thead>
                 <tbody>{intake_rows}</tbody>
             </table>
         </section>
         <section class='card'>
             <h2>Réponses SMS</h2>
             <table>
-                <thead><tr><th>Devis</th><th>Client</th><th>Numéro reçu</th><th>Message</th><th>Statut</th></tr></thead>
+                <thead><tr><th>Devis</th><th>Client</th><th>N° reçu</th><th>Message</th><th>Statut</th></tr></thead>
                 <tbody>{reply_rows}</tbody>
             </table>
         </section>
     </div>
 
-    <div class='card' style='margin-top:24px;'>
+    <div class='card' style='margin-top:20px;'>
         <h2>Devis</h2>
         <table>
-            <thead><tr><th>ID</th><th>Client</th><th>Montant</th><th>Numéro expéditeur</th><th>Statut</th></tr></thead>
+            <thead><tr><th>ID</th><th>Client</th><th>Montant</th><th>N° expéditeur</th><th>Statut</th></tr></thead>
             <tbody>{quote_rows}</tbody>
         </table>
     </div>
     """
-    return layout(f"RelancePro — Artisan #{artisan_id}", body)
+    return layout(f"RelancePro - Artisan #{artisan_id}", body)
 
 
 # --- Lifecycle ---
@@ -1723,9 +2008,10 @@ async def shutdown_event():
 # --- APIs ---
 @app.post("/api/artisans")
 async def create_artisan_api(payload: ArtisanCreate):
+    portal_token = generate_portal_token()
     conn = get_db()
     cursor = conn.execute(
-        "INSERT INTO artisans (name, business_name, phone, whatsapp_phone, email, metier, plan) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO artisans (name, business_name, phone, whatsapp_phone, email, metier, plan, portal_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (
             payload.name.strip(),
             (payload.business_name or "").strip(),
@@ -1734,12 +2020,14 @@ async def create_artisan_api(payload: ArtisanCreate):
             (payload.email or "").strip(),
             (payload.metier or "").strip(),
             payload.plan or "solo",
+            portal_token,
         ),
     )
     conn.commit()
     artisan = conn.execute("SELECT * FROM artisans WHERE id = ?", (cursor.lastrowid,)).fetchone()
     conn.close()
-    return JSONResponse({"status": "ok", "artisan": dict(artisan)})
+    portal_url = f"{PUBLIC_SITE_URL}/my/{portal_token}"
+    return JSONResponse({"status": "ok", "artisan": dict(artisan), "portal_url": portal_url})
 
 
 @app.post("/api/artisans/{artisan_id}/sender-numbers")
@@ -1931,6 +2219,691 @@ async def create_quote_form(
     return RedirectResponse(url=f"/app/artisans/{artisan_id}", status_code=303)
 
 
+# --- Artisan Portal (web-first, token-based) ---
+
+def get_artisan_by_token(token: str) -> Optional[sqlite3.Row]:
+    """Lookup artisan by portal token. Returns None if not found."""
+    if not token or len(token) < 10:
+        return None
+    conn = get_db()
+    artisan = conn.execute("SELECT * FROM artisans WHERE portal_token = ?", (token,)).fetchone()
+    conn.close()
+    return artisan
+
+
+def portal_layout(title: str, body: str, token: str = "") -> HTMLResponse:
+    nav = ""
+    if token:
+        nav = f"""
+        <nav style='display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:24px;'>
+            <a class='brand' href='/my/{token}' style='text-decoration:none;color:var(--text);'>RelancePro</a>
+            <a class='btn btn-secondary' href='/my/{token}'>Suivi & historique</a>
+            <a class='btn btn-secondary' href='/my/{token}/upload'>Ajouter un devis</a>
+        </nav>
+        """
+    content = f"""
+    <!DOCTYPE html>
+    <html lang='fr'>
+    <head>
+        <meta charset='utf-8'>
+        <meta name='viewport' content='width=device-width, initial-scale=1'>
+        <title>{q(title)}</title>
+        <style>
+            :root {{
+                --bg: #f8fafc;
+                --surface: #ffffff;
+                --line: #e2e8f0;
+                --text: #0f172a;
+                --muted: #64748b;
+                --primary: #1d4ed8;
+                --primary-dark: #1e3a8a;
+                --success: #16a34a;
+                --warning: #d97706;
+                --danger: #dc2626;
+            }}
+            * {{ box-sizing: border-box; }}
+            body {{ margin: 0; font-family: Inter, Arial, sans-serif; background: var(--bg); color: var(--text); }}
+            .wrap {{ width: min(900px, calc(100% - 32px)); margin: 32px auto 48px; }}
+            .brand {{ font-weight: 800; font-size: 1.25rem; }}
+            .muted {{ color: var(--muted); }}
+            .card {{ background: var(--surface); border: 1px solid var(--line); border-radius: 20px; padding: 22px; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.04); margin-bottom: 20px; }}
+            h1, h2, h3 {{ margin: 0 0 12px; line-height: 1.1; }}
+            h1 {{ font-size: 1.8rem; }}
+            h2 {{ font-size: 1.3rem; }}
+            p {{ margin: 0 0 12px; }}
+            table {{ width:100%; border-collapse: collapse; font-size: 0.95rem; }}
+            th, td {{ text-align:left; padding: 12px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }}
+            th {{ color: var(--muted); font-weight: 600; }}
+            .stat {{ font-size: 1.8rem; font-weight: 800; margin-bottom: 6px; }}
+            .stats {{ display:grid; gap:16px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom:20px; }}
+            .pill {{ display:inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.82rem; font-weight: 700; }}
+            .pill-active {{ background:#dcfce7; color:#166534; }}
+            .pill-converted {{ background:#dbeafe; color:#1e40af; }}
+            .pill-lost {{ background:#fef2f2; color:#991b1b; }}
+            .pill-replied {{ background:#fef3c7; color:#92400e; }}
+            .pill-pending {{ background:#f1f5f9; color:#475569; }}
+            .btn {{ display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:0 20px; border-radius:12px; border:1px solid transparent; text-decoration:none; cursor:pointer; font-weight:600; font-size:1rem; }}
+            .btn-primary {{ background: linear-gradient(135deg, var(--primary), var(--primary-dark)); color:#fff; }}
+            .btn-secondary {{ background:#fff; border-color: var(--line); color: var(--text); }}
+            .btn-success {{ background: var(--success); color:#fff; }}
+            .btn-danger {{ background:#fff; border-color: var(--danger); color: var(--danger); }}
+            form {{ display:grid; gap:14px; }}
+            input, select, textarea {{ width:100%; border:1px solid #cbd5e1; border-radius:12px; padding:12px 14px; font:inherit; background:#fff; color:var(--text); }}
+            input[type=file] {{ padding:10px; }}
+            textarea {{ min-height: 80px; resize: vertical; }}
+            .two {{ display:grid; gap:12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+            .small {{ font-size: 0.9rem; color: var(--muted); }}
+            .alert {{ padding:14px 18px; border-radius:12px; margin-bottom:16px; font-weight:500; }}
+            .alert-success {{ background:#dcfce7; color:#166534; }}
+            .alert-error {{ background:#fef2f2; color:#991b1b; }}
+            .alert-info {{ background:#dbeafe; color:#1e40af; }}
+            @media (max-width: 600px) {{ .two {{ grid-template-columns: 1fr; }} .stats {{ grid-template-columns: repeat(2, 1fr); }} }}
+        </style>
+    </head>
+    <body>
+        <div class='wrap'>
+            {nav}
+            {body}
+        </div>
+    </body>
+    </html>
+    """
+    return HTMLResponse(content)
+
+
+def status_pill(status: str) -> str:
+    cls = {
+        "active": "pill-active",
+        "converted": "pill-converted",
+        "lost": "pill-lost",
+        "replied": "pill-replied",
+    }.get(status, "pill-pending")
+    return f"<span class='pill {cls}'>{q(status)}</span>"
+
+
+@app.get("/my/{token}", response_class=HTMLResponse)
+async def portal_dashboard(token: str):
+    """Artisan portal - dashboard with quotes, stats, replies."""
+    artisan = get_artisan_by_token(token)
+    if not artisan:
+        return portal_layout("Accès refusé", "<div class='card'><h1>Lien invalide</h1><p>Ce lien d'accès n'est pas valide ou a expiré. Vérifiez votre email d'activation.</p></div>")
+
+    conn = get_db()
+    artisan_id = artisan["id"]
+
+    stats = conn.execute(
+        """
+        SELECT
+            COUNT(*) AS total_quotes,
+            SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_quotes,
+            SUM(CASE WHEN status = 'converted' THEN 1 ELSE 0 END) AS converted_quotes,
+            SUM(CASE WHEN status = 'lost' THEN 1 ELSE 0 END) AS lost_quotes,
+            SUM(CASE WHEN status = 'converted' THEN COALESCE(amount, 0) ELSE 0 END) AS recovered_revenue
+        FROM quotes
+        WHERE artisan_id = ?
+        """,
+        (artisan_id,),
+    ).fetchone()
+
+    quotes = conn.execute(
+        """
+        SELECT q.*, cl.name AS client_name, cl.phone_e164 AS client_phone, sn.phone_e164 AS sender_phone
+        FROM quotes q
+        JOIN clients cl ON cl.id = q.client_id
+        JOIN sender_numbers sn ON sn.id = q.sender_number_id
+        WHERE q.artisan_id = ?
+        ORDER BY q.id DESC
+        LIMIT 50
+        """,
+        (artisan_id,),
+    ).fetchall()
+
+    replies = conn.execute(
+        """
+        SELECT m.*, q.id AS quote_id, q.status AS quote_status, cl.name AS client_name
+        FROM messages m
+        JOIN conversations c ON c.id = m.conversation_id
+        JOIN quotes q ON q.id = c.quote_id
+        JOIN clients cl ON cl.id = c.client_id
+        WHERE c.artisan_id = ? AND m.direction = 'inbound'
+        ORDER BY m.id DESC
+        LIMIT 20
+        """,
+        (artisan_id,),
+    ).fetchall()
+
+    intakes = conn.execute(
+        """
+        SELECT i.*, sn.phone_e164 AS sender_phone
+        FROM intake_sessions i
+        JOIN sender_numbers sn ON sn.id = i.sender_number_id
+        WHERE i.artisan_id = ?
+        ORDER BY i.id DESC
+        LIMIT 10
+        """,
+        (artisan_id,),
+    ).fetchall()
+
+    sender = conn.execute(
+        "SELECT * FROM sender_numbers WHERE artisan_id = ? AND is_active = 1 ORDER BY id ASC LIMIT 1",
+        (artisan_id,),
+    ).fetchone()
+    conn.close()
+
+    if sender:
+        wa_number = sender['phone_e164'].lstrip('+')
+        wa_link = f"https://wa.me/{wa_number}"
+        sender_info = (
+            f"<div class='card' style='border-left:4px solid var(--success);margin-bottom:20px;'>"
+            f"<h2>📱 Envoyez vos devis par WhatsApp</h2>"
+            f"<p>Numéro dédié: <strong>{q(sender['phone_e164'])}</strong></p>"
+            f"<p>Prenez en photo votre devis ou envoyez le PDF directement sur WhatsApp — on s'occupe du reste.</p>"
+            f"<a class='btn btn-success' href='{wa_link}' target='_blank' style='margin-top:8px;'>📱 Ouvrir WhatsApp</a>"
+            f"</div>"
+        )
+    else:
+        sender_info = "<p class='small' style='color:var(--warning);'>⚠️ Aucun numéro de relance assigné - contactez le support.</p>"
+
+    quote_rows = "".join(
+        f"""<tr>
+            <td>#{row['id']}</td>
+            <td>{q(row['client_name'] or '-')}<br><span class='small'>{q(row['client_phone'])}</span></td>
+            <td>{fmt_eur(row['amount'])}</td>
+            <td>{q(row['description'] or '-')[:60]}</td>
+            <td>{status_pill(row['status'])}</td>
+            <td class='small'>{q(row['created_at'] or '-')}</td>
+        </tr>"""
+        for row in quotes
+    ) or "<tr><td colspan='6' class='small'>Aucun devis pour l'instant. Envoyez votre premier devis par WhatsApp ou <a href='/my/{}/upload'>ajoutez-le ici</a>.</td></tr>".format(token)
+
+    reply_rows = "".join(
+        f"""<tr>
+            <td>#{row['quote_id']}</td>
+            <td>{q(row['client_name'] or '-')}</td>
+            <td>{q(row['body'][:100])}</td>
+            <td>{status_pill(row['quote_status'])}</td>
+            <td class='small'>{q(row['created_at'] or '-')}</td>
+        </tr>"""
+        for row in replies
+    ) or "<tr><td colspan='5' class='small'>Aucune réponse reçue pour l'instant.</td></tr>"
+
+    pending_intakes = [i for i in intakes if i["status"] == "pending_confirmation"]
+    pending_section = ""
+    if pending_intakes:
+        pending_cards = "".join(
+            f"""<div class='card' style='border-left:4px solid var(--warning);'>
+                <h3>Devis en attente de validation</h3>
+                <p><strong>Client:</strong> {q(i['client_name'] or 'Non détecté')} · <strong>Tél:</strong> {q(i['client_phone'] or 'Non détecté')}</p>
+                <p><strong>Montant:</strong> {fmt_eur(i['amount'])} · <strong>Description:</strong> {q(i['description'] or 'Non détectée')}</p>
+                <div style='display:flex;gap:10px;margin-top:10px;'>
+                    <form method='post' action='/my/{token}/intake/{i["id"]}/confirm' style='display:inline;'>
+                        <button class='btn btn-success' type='submit'>✓ Valider et lancer les relances</button>
+                    </form>
+                    <form method='post' action='/my/{token}/intake/{i["id"]}/cancel' style='display:inline;'>
+                        <button class='btn btn-danger' type='submit'>✕ Annuler</button>
+                    </form>
+                </div>
+            </div>"""
+            for i in pending_intakes
+        )
+        pending_section = f"<section>{pending_cards}</section>"
+
+    body = f"""
+    <h1>Bonjour {q(artisan['name'])} 👋</h1>
+    <p class='muted'>{q(artisan['business_name'] or '')} · {q(artisan['metier'] or '')}</p>
+
+    {sender_info}
+
+    {pending_section}
+
+    <div class='stats'>
+        <div class='card'><div class='stat'>{stats['total_quotes'] or 0}</div><div class='muted'>Devis total</div></div>
+        <div class='card'><div class='stat'>{stats['active_quotes'] or 0}</div><div class='muted'>En relance</div></div>
+        <div class='card'><div class='stat'>{stats['converted_quotes'] or 0}</div><div class='muted'>Convertis</div></div>
+        <div class='card'><div class='stat'>{fmt_eur(stats['recovered_revenue'] or 0)}</div><div class='muted'>Montant récupéré</div></div>
+    </div>
+
+    <div style='margin-bottom:20px;'>
+        <a class='btn btn-secondary' href='/my/{token}/upload'>📄 Uploader un devis depuis le navigateur (alternatif)</a>
+    </div>
+
+    <section class='card'>
+        <h2>Mes devis</h2>
+        <table>
+            <thead><tr><th>ID</th><th>Client</th><th>Montant</th><th>Description</th><th>Statut</th><th>Date</th></tr></thead>
+            <tbody>{quote_rows}</tbody>
+        </table>
+    </section>
+
+    <section class='card'>
+        <h2>Réponses clients</h2>
+        <table>
+            <thead><tr><th>Devis</th><th>Client</th><th>Message</th><th>Résultat</th><th>Date</th></tr></thead>
+            <tbody>{reply_rows}</tbody>
+        </table>
+    </section>
+    """
+    return portal_layout(f"RelancePro - {artisan['name']}", body, token)
+
+
+@app.get("/my/{token}/upload", response_class=HTMLResponse)
+async def portal_upload_page(token: str):
+    """Artisan portal - upload a quote (image/PDF) or manual entry."""
+    artisan = get_artisan_by_token(token)
+    if not artisan:
+        return portal_layout("Accès refusé", "<div class='card'><h1>Lien invalide</h1><p>Ce lien d'accès n'est pas valide.</p></div>")
+
+    conn = get_db()
+    sender = conn.execute(
+        "SELECT * FROM sender_numbers WHERE artisan_id = ? AND is_active = 1 ORDER BY id ASC LIMIT 1",
+        (artisan["id"],),
+    ).fetchone()
+    conn.close()
+
+    no_sender_warning = ""
+    if not sender:
+        no_sender_warning = "<div class='alert alert-error'>⚠️ Aucun numéro de relance n'est encore assigné à votre compte. Contactez le support pour en obtenir un avant d'envoyer des devis.</div>"
+
+    # WhatsApp CTA block
+    if sender:
+        wa_number = sender['phone_e164'].lstrip('+')
+        wa_link = f"https://wa.me/{wa_number}"
+        wa_block = f"""
+    <div class='card' style='border-left:4px solid var(--success);'>
+        <h2>📱 Méthode recommandée : envoyez par WhatsApp</h2>
+        <p>Prenez en photo votre devis ou envoyez le PDF directement sur votre numéro WhatsApp dédié. C'est la méthode la plus rapide — pas besoin de navigateur.</p>
+        <p><strong>Numéro : {q(sender['phone_e164'])}</strong></p>
+        <a class='btn btn-success' href='{wa_link}' target='_blank'>📱 Ouvrir WhatsApp</a>
+    </div>
+    """
+    else:
+        wa_block = ""
+
+    body = f"""
+    <h1>Nouveau devis</h1>
+    <p class='muted'>Envoyez votre devis par WhatsApp (recommandé) ou uploadez-le ici.</p>
+
+    {no_sender_warning}
+
+    {wa_block}
+
+    <div class='card'>
+        <h2>📸 Alternative : upload depuis le navigateur</h2>
+        <p class='small'>Si vous ne pouvez pas utiliser WhatsApp, uploadez une photo ou un PDF de votre devis ici. RelancePro analyse automatiquement le document.</p>
+        <form method='post' action='/my/{token}/upload' enctype='multipart/form-data'>
+            <input type='file' name='devis_file' accept='image/*,.pdf' required>
+            <p class='small'>Formats acceptés: JPEG, PNG, PDF. Max 10 Mo.</p>
+            <button class='btn btn-secondary' type='submit'>📤 Analyser le devis</button>
+        </form>
+    </div>
+
+    <div class='card'>
+        <h2>✏️ Saisie manuelle</h2>
+        <p class='small'>Si vous n'avez pas le devis sous la main, saisissez les infos directement.</p>
+        <form method='post' action='/my/{token}/quote/manual'>
+            <div class='two'>
+                <input name='client_name' placeholder='Nom du client' required>
+                <input name='client_phone' placeholder='Téléphone du client (06...)' required>
+            </div>
+            <div class='two'>
+                <input name='amount' type='number' step='0.01' placeholder='Montant TTC (€)'>
+                <input name='description' placeholder='Description courte du devis'>
+            </div>
+            <button class='btn btn-secondary' type='submit'>Créer le devis et lancer les relances</button>
+        </form>
+    </div>
+    """
+    return portal_layout("RelancePro - Nouveau devis", body, token)
+
+
+@app.post("/my/{token}/upload")
+async def portal_upload_devis(token: str, devis_file: UploadFile = File(...)):
+    """Process uploaded devis file - OCR/AI extraction then show confirmation page."""
+    artisan = get_artisan_by_token(token)
+    if not artisan:
+        raise HTTPException(403, "Accès refusé")
+
+    conn = get_db()
+    sender = conn.execute(
+        "SELECT * FROM sender_numbers WHERE artisan_id = ? AND is_active = 1 ORDER BY id ASC LIMIT 1",
+        (artisan["id"],),
+    ).fetchone()
+    conn.close()
+
+    if not sender:
+        return portal_layout(
+            "Erreur",
+            "<div class='alert alert-error'>Aucun numéro de relance assigné. Contactez le support.</div><a class='btn btn-secondary' href='/my/{}/upload'>Retour</a>".format(token),
+            token,
+        )
+
+    # Read and validate file
+    file_bytes = await devis_file.read()
+    if len(file_bytes) > 10 * 1024 * 1024:
+        return portal_layout(
+            "Fichier trop gros",
+            "<div class='alert alert-error'>Le fichier dépasse 10 Mo. Veuillez réduire la taille.</div><a class='btn btn-secondary' href='/my/{}/upload'>Retour</a>".format(token),
+            token,
+        )
+
+    content_type = devis_file.content_type or "image/jpeg"
+    if "pdf" in content_type:
+        mime = "application/pdf"
+    elif "png" in content_type:
+        mime = "image/png"
+    else:
+        mime = "image/jpeg"
+
+    # Run AI extraction
+    ai_result = await extract_devis_info_openai(file_bytes, mime)
+    if not any(ai_result.get(k) for k in ["client_name", "client_phone", "amount", "description"]):
+        # Fallback to tesseract
+        raw_ocr = await ocr_image_tesseract_bytes(file_bytes)
+        ai_result = extract_devis_info(raw_ocr)
+        ai_result["confidence"] = None
+
+    # Save as intake session
+    conn = get_db()
+    conn.execute(
+        "UPDATE intake_sessions SET status = 'cancelled' WHERE artisan_id = ? AND sender_number_id = ? AND status = 'pending_confirmation'",
+        (artisan["id"], sender["id"]),
+    )
+    cursor = conn.execute(
+        """
+        INSERT INTO intake_sessions (artisan_id, sender_number_id, media_url, raw_ocr, client_name, client_phone, amount, description, status, source_channel)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_confirmation', 'web')
+        """,
+        (
+            artisan["id"],
+            sender["id"],
+            "web_upload",
+            ai_result.get("raw", ""),
+            ai_result.get("client_name"),
+            ai_result.get("client_phone"),
+            ai_result.get("amount"),
+            ai_result.get("description"),
+        ),
+    )
+    intake_id = cursor.lastrowid
+    conn.commit()
+    intake = conn.execute("SELECT * FROM intake_sessions WHERE id = ?", (intake_id,)).fetchone()
+    conn.close()
+
+    confidence_text = ""
+    if ai_result.get("confidence") is not None:
+        pct = int(ai_result["confidence"] * 100)
+        confidence_text = f"<p class='small'>Confiance de détection: {pct}%</p>"
+
+    body = f"""
+    <h1>Devis analysé ✓</h1>
+    <p class='muted'>Vérifiez les informations détectées et corrigez si besoin avant de valider.</p>
+
+    <div class='card'>
+        <h2>Informations détectées</h2>
+        {confidence_text}
+        <form method='post' action='/my/{token}/intake/{intake_id}/confirm'>
+            <div class='two'>
+                <div>
+                    <label class='small'>Nom du client</label>
+                    <input name='client_name' value='{q(intake["client_name"] or "")}' placeholder='Nom du client'>
+                </div>
+                <div>
+                    <label class='small'>Téléphone du client</label>
+                    <input name='client_phone' value='{q(intake["client_phone"] or "")}' placeholder='06...' required>
+                </div>
+            </div>
+            <div class='two'>
+                <div>
+                    <label class='small'>Montant TTC</label>
+                    <input name='amount' type='number' step='0.01' value='{intake["amount"] or ""}' placeholder='Montant'>
+                </div>
+                <div>
+                    <label class='small'>Description</label>
+                    <input name='description' value='{q(intake["description"] or "")}' placeholder='Description'>
+                </div>
+            </div>
+            <button class='btn btn-success' type='submit'>✓ Valider et lancer les relances</button>
+        </form>
+        <form method='post' action='/my/{token}/intake/{intake_id}/cancel' style='margin-top:10px;'>
+            <button class='btn btn-danger' type='submit'>✕ Annuler</button>
+        </form>
+    </div>
+
+    <div class='card'>
+        <h3>Texte brut extrait</h3>
+        <pre style='white-space:pre-wrap;font-size:0.85rem;color:var(--muted);max-height:200px;overflow:auto;'>{q(ai_result.get("raw", "") or "Aucun texte extrait")}</pre>
+    </div>
+    """
+    return portal_layout("RelancePro - Confirmer le devis", body, token)
+
+
+@app.post("/my/{token}/intake/{intake_id}/confirm")
+async def portal_confirm_intake(
+    token: str,
+    intake_id: int,
+    client_name: str = Form(None),
+    client_phone: str = Form(None),
+    amount: Optional[float] = Form(None),
+    description: str = Form(None),
+):
+    """Confirm an intake and create the quote + relances."""
+    artisan = get_artisan_by_token(token)
+    if not artisan:
+        raise HTTPException(403, "Accès refusé")
+
+    conn = get_db()
+    intake = conn.execute(
+        "SELECT * FROM intake_sessions WHERE id = ? AND artisan_id = ?",
+        (intake_id, artisan["id"]),
+    ).fetchone()
+
+    if not intake:
+        conn.close()
+        return portal_layout(
+            "Erreur",
+            "<div class='alert alert-error'>Devis introuvable.</div><a class='btn btn-secondary' href='/my/{}/'>Retour</a>".format(token),
+            token,
+        )
+
+    if intake["status"] != "pending_confirmation":
+        conn.close()
+        return portal_layout(
+            "Déjà traité",
+            "<div class='alert alert-info'>Ce devis a déjà été traité.</div><a class='btn btn-secondary' href='/my/{}/'>Retour</a>".format(token),
+            token,
+        )
+
+    # Apply form corrections
+    final_name = (client_name or intake["client_name"] or "Client").strip()
+    final_phone = (client_phone or intake["client_phone"] or "").strip()
+    final_amount = amount if amount is not None else intake["amount"]
+    final_desc = (description or intake["description"] or "").strip()
+
+    if final_phone:
+        final_phone = normalize_phone(final_phone)
+
+    if not final_phone:
+        conn.close()
+        return portal_layout(
+            "Téléphone manquant",
+            "<div class='alert alert-error'>Le numéro de téléphone du client est requis pour envoyer les relances SMS. Revenez en arrière et corrigez.</div><a class='btn btn-secondary' href='/my/{}/'>Retour</a>".format(token),
+            token,
+        )
+
+    # Update intake with corrections
+    conn.execute(
+        "UPDATE intake_sessions SET client_name = ?, client_phone = ?, amount = ?, description = ? WHERE id = ?",
+        (final_name, final_phone, final_amount, final_desc, intake_id),
+    )
+    conn.commit()
+
+    # Reload
+    intake = conn.execute("SELECT * FROM intake_sessions WHERE id = ?", (intake_id,)).fetchone()
+    sender = conn.execute(
+        "SELECT * FROM sender_numbers WHERE artisan_id = ? AND is_active = 1 ORDER BY id ASC LIMIT 1",
+        (artisan["id"],),
+    ).fetchone()
+
+    if not sender:
+        conn.close()
+        return portal_layout(
+            "Erreur",
+            "<div class='alert alert-error'>Aucun numéro de relance assigné.</div><a class='btn btn-secondary' href='/my/{}/'>Retour</a>".format(token),
+            token,
+        )
+
+    try:
+        created = confirm_intake_to_quote(conn, artisan, sender, intake)
+        conn.close()
+    except HTTPException as exc:
+        conn.close()
+        return portal_layout(
+            "Erreur",
+            f"<div class='alert alert-error'>{q(str(exc.detail))}</div><a class='btn btn-secondary' href='/my/{token}/'>Retour</a>",
+            token,
+        )
+
+    body = f"""
+    <div class='alert alert-success'>✓ Devis #{created['quote_id']} créé avec succès ! Les relances SMS sont programmées.</div>
+
+    <div class='card'>
+        <h2>Récapitulatif</h2>
+        <p><strong>Client:</strong> {q(final_name)}</p>
+        <p><strong>Téléphone:</strong> {q(final_phone)}</p>
+        <p><strong>Montant:</strong> {fmt_eur(final_amount)}</p>
+        <p><strong>Description:</strong> {q(final_desc or '-')}</p>
+        <p class='small'>Les relances partiront automatiquement à J+2, J+7, J+14 et J+21.</p>
+    </div>
+
+    <div style='display:flex;gap:12px;'>
+        <a class='btn btn-primary' href='/my/{token}/upload'>📄 Uploader un autre devis</a>
+        <a class='btn btn-secondary' href='/my/{token}'>Tableau de bord</a>
+    </div>
+    """
+    return portal_layout("RelancePro - Devis créé", body, token)
+
+
+@app.post("/my/{token}/intake/{intake_id}/cancel")
+async def portal_cancel_intake(token: str, intake_id: int):
+    """Cancel a pending intake."""
+    artisan = get_artisan_by_token(token)
+    if not artisan:
+        raise HTTPException(403, "Accès refusé")
+
+    conn = get_db()
+    conn.execute(
+        "UPDATE intake_sessions SET status = 'cancelled' WHERE id = ? AND artisan_id = ? AND status = 'pending_confirmation'",
+        (intake_id, artisan["id"]),
+    )
+    conn.commit()
+    conn.close()
+
+    return RedirectResponse(url=f"/my/{token}", status_code=303)
+
+
+@app.post("/my/{token}/quote/manual")
+async def portal_manual_quote(
+    token: str,
+    client_name: str = Form(...),
+    client_phone: str = Form(...),
+    amount: Optional[float] = Form(None),
+    description: str = Form(""),
+):
+    """Create a quote manually from the portal."""
+    artisan = get_artisan_by_token(token)
+    if not artisan:
+        raise HTTPException(403, "Accès refusé")
+
+    conn = get_db()
+    sender = conn.execute(
+        "SELECT * FROM sender_numbers WHERE artisan_id = ? AND is_active = 1 ORDER BY id ASC LIMIT 1",
+        (artisan["id"],),
+    ).fetchone()
+
+    if not sender:
+        conn.close()
+        return portal_layout(
+            "Erreur",
+            "<div class='alert alert-error'>Aucun numéro de relance assigné.</div><a class='btn btn-secondary' href='/my/{}/upload'>Retour</a>".format(token),
+            token,
+        )
+
+    normalized_phone = normalize_phone(client_phone)
+    if not normalized_phone:
+        conn.close()
+        return portal_layout(
+            "Erreur",
+            "<div class='alert alert-error'>Numéro de téléphone client invalide.</div><a class='btn btn-secondary' href='/my/{}/upload'>Retour</a>".format(token),
+            token,
+        )
+
+    payload = QuoteCreate(
+        client_name=client_name.strip(),
+        client_phone=normalized_phone,
+        amount=amount,
+        description=description.strip() or "Devis saisi manuellement",
+        sender_number_id=sender["id"],
+        source="web_manual",
+    )
+
+    try:
+        created = create_quote(conn, artisan["id"], payload)
+        conn.close()
+    except HTTPException as exc:
+        conn.close()
+        return portal_layout(
+            "Erreur",
+            f"<div class='alert alert-error'>{q(str(exc.detail))}</div><a class='btn btn-secondary' href='/my/{token}/upload'>Retour</a>",
+            token,
+        )
+
+    body = f"""
+    <div class='alert alert-success'>✓ Devis #{created['quote_id']} créé ! Les relances SMS sont programmées.</div>
+
+    <div class='card'>
+        <h2>Récapitulatif</h2>
+        <p><strong>Client:</strong> {q(client_name)}</p>
+        <p><strong>Téléphone:</strong> {q(normalized_phone)}</p>
+        <p><strong>Montant:</strong> {fmt_eur(amount)}</p>
+        <p><strong>Description:</strong> {q(description or '-')}</p>
+    </div>
+
+    <div style='display:flex;gap:12px;'>
+        <a class='btn btn-primary' href='/my/{token}/upload'>📄 Uploader un autre devis</a>
+        <a class='btn btn-secondary' href='/my/{token}'>Tableau de bord</a>
+    </div>
+    """
+    return portal_layout("RelancePro - Devis créé", body, token)
+
+
+@app.get("/my/{token}/magic-login", response_class=HTMLResponse)
+async def portal_magic_login(token: str):
+    """Simple magic link redirect - validates token and sends to dashboard."""
+    artisan = get_artisan_by_token(token)
+    if not artisan:
+        return portal_layout("Accès refusé", "<div class='card'><h1>Lien invalide</h1><p>Ce lien d'accès n'est pas valide ou a expiré.</p></div>")
+    return RedirectResponse(url=f"/my/{token}", status_code=302)
+
+
+# --- Admin: generate portal token for existing artisan ---
+@app.post("/api/artisans/{artisan_id}/portal-token")
+async def generate_artisan_portal_token(artisan_id: int):
+    """Generate or regenerate a portal token for an artisan."""
+    conn = get_db()
+    artisan = conn.execute("SELECT * FROM artisans WHERE id = ?", (artisan_id,)).fetchone()
+    if not artisan:
+        conn.close()
+        raise HTTPException(404, "Artisan introuvable")
+
+    token = generate_portal_token()
+    conn.execute("UPDATE artisans SET portal_token = ? WHERE id = ?", (token, artisan_id))
+    conn.commit()
+    conn.close()
+
+    portal_url = f"{PUBLIC_SITE_URL}/my/{token}"
+    return JSONResponse({"status": "ok", "portal_token": token, "portal_url": portal_url})
+
+
 # --- Webhooks ---
 @app.post("/webhooks/sms/inbound")
 async def inbound_sms_webhook(request: Request):
@@ -2046,6 +3019,7 @@ class CheckoutRequest(BaseModel):
     email: str = Field(..., min_length=5)
     phone: str = ""
     reminder_frequency: str = "standard"
+    plan: str = "solo"
 
 
 @app.post("/api/create-checkout-session")
@@ -2055,9 +3029,11 @@ async def create_checkout_session(data: CheckoutRequest):
             {"status": "error", "message": "Le paiement n'est pas encore configuré. Contactez-nous par email."},
             status_code=503,
         )
-    if not STRIPE_PRICE_ID:
+
+    stripe_price_id, normalized_plan = resolve_checkout_price(data.plan)
+    if not stripe_price_id:
         return JSONResponse(
-            {"status": "error", "message": "Aucun tarif configuré. Contactez-nous par email."},
+            {"status": "error", "message": "Aucun tarif configuré pour cette offre. Contactez-nous par email."},
             status_code=503,
         )
 
@@ -2090,7 +3066,7 @@ async def create_checkout_session(data: CheckoutRequest):
                 data={
                     "mode": "subscription",
                     "payment_method_types[0]": "card",
-                    "line_items[0][price]": STRIPE_PRICE_ID,
+                    "line_items[0][price]": stripe_price_id,
                     "line_items[0][quantity]": "1",
                     "customer_email": data.email,
                     "client_reference_id": str(customer_id),
@@ -2099,6 +3075,7 @@ async def create_checkout_session(data: CheckoutRequest):
                     "metadata[customer_id]": str(customer_id),
                     "metadata[name]": data.name,
                     "metadata[company]": data.company,
+                    "metadata[plan]": normalized_plan,
                 },
             )
         if resp.status_code != 200:
@@ -2123,7 +3100,7 @@ async def stripe_webhook(request: Request):
     sig_header = request.headers.get("stripe-signature", "")
 
     if not STRIPE_WEBHOOK_SECRET:
-        log.warning("Stripe webhook received but STRIPE_WEBHOOK_SECRET not configured — ignoring")
+        log.warning("Stripe webhook received but STRIPE_WEBHOOK_SECRET not configured - ignoring")
         return JSONResponse({"status": "ignored", "reason": "webhook_secret_not_configured"})
 
     event = verify_stripe_signature(payload, sig_header)
